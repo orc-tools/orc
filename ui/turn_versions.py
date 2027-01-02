@@ -36,11 +36,14 @@ SECRET_PATH = re.compile(
     r"(^|/)(\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.aws|\.ssh|"
     r"id_(?:rsa|dsa|ecdsa|ed25519).*|credentials(?:\..*)?|secrets?(?:\..*)?|"
     r".*\.(?:pem|p12|pfx|key|keystore|kdbx))($|/)", re.I)
-SECRET = re.compile(
+CREDENTIAL = (
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{10,}"
     r"|(?:sk|rk)_(?:live|test)_[a-z0-9]{8,}|whsec_[a-z0-9]{8,}|AIza[\w-]{30,}|ASIA[A-Z0-9]{16}"
-    r"|AKIA[A-Z0-9]{16}|://[^\s/:]+:[^\s/@]+@|\bBearer\s+[a-z0-9._~-]{6,}"
-    r"""|(?:api[_-]?key|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?[\w./+~-]{4,}""", re.I)
+    r"|AKIA[A-Z0-9]{16}|://[^\s/:]+:[^\s/@]+@|\bBearer\s+[a-z0-9._~-]{6,}")
+CREDENTIAL_NAME = r"(?:api[_-]?key|password|passwd|secret|token|authorization)"
+# Deliberately broad: withholding an ordinary line is safer than saving a credential.
+SECRET = re.compile(CREDENTIAL + "|" + CREDENTIAL_NAME +
+                    r"""["']?\s*[:=]\s*["']?[\w./+~-]{4,}""", re.I)
 
 
 class Unavailable(ValueError):

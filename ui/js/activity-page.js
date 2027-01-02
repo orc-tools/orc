@@ -2,6 +2,7 @@ import { machinePicker, missingMachines, readReport, reportMachines } from './ac
 import { linkedId } from './linked-runs.js';
 import { normPath } from './config-data.js';
 import { $, announce, esc, isConflictResolutionPending, isQuestionRun, runs } from './core.js';
+import { failureText } from './dom-text.js';
 import { costCurrency, exchangeRate, formatCostNow, formatWholeCostNow } from './currency.js';
 import { runProject, runProjectPath } from './filters.js';
 import { effortLabel } from './launch-options.js';
@@ -251,9 +252,10 @@ function figureHtml(label, value, aside, foot, trend) {
 
 const percent = share => `${Math.round(share * 100)}%`;
 
+// What a figure says under its number: its read is going on, or failed with nothing to count, or `foot`.
+const feedFoot = (feed, what, counted, foot) => !feedReady(feed) ? `Reading ${what} times…` : feed.failure && !counted ? 'Could not be read' : foot;
+
 function figuresHtml(data, spend) {
-  const reading = !feedReady(times);
-  const timedFoot = count => reading ? 'Reading run times…' : `Across ${plural(count, 'timed run')}`;
   const costFoot = spend.priced ? 'At API prices' : costs.failure ? 'Could not be read'
     : !feedReady(costs) || costs.pending ? 'Reading run costs…' : 'None recorded';
   return `<section class="act-figures" aria-label="Headline figures">
@@ -261,9 +263,9 @@ function figuresHtml(data, spend) {
     ${figureHtml('Finished', String(data.finished.value), data.runs.value ? percent(data.finished.share) : '',
       deltaHtml(data.finished.change, percent(data.finished.before), { goodWhen: 'up', unit: Math.abs(data.finished.change) === 1 ? ' pt' : ' pts' }) || 'Merged or completed', data.finished.trend)}
     ${figureHtml('Agent time', data.agentTime.timed ? formatTotal(data.agentTime.value) : '—', '',
-      deltaHtml(data.agentTime.change, formatTotal(data.agentTime.before)) || timedFoot(data.agentTime.timed), data.agentTime.trend)}
+      deltaHtml(data.agentTime.change, formatTotal(data.agentTime.before)) || feedFoot(times, 'run', data.agentTime.timed, `Across ${plural(data.agentTime.timed, 'timed run')}`), data.agentTime.trend)}
     ${figureHtml('Typical run', data.typical.timed ? formatDuration(data.typical.value) : '—', '',
-      deltaHtml(data.typical.change, formatDuration(data.typical.before), { goodWhen: 'down' }) || (reading ? 'Reading run times…' : 'Median working time'), data.typical.trend)}
+      deltaHtml(data.typical.change, formatDuration(data.typical.before), { goodWhen: 'down' }) || feedFoot(times, 'run', data.typical.timed, 'Median working time'), data.typical.trend)}
     ${figureHtml('Cost', spend.priced ? costText(spend.total) : '—', '',
       (spend.priced ? deltaHtml(spend.change, costText(spend.before), { goodWhen: 'down' }) : '') || costFoot, spend.trend)}
   </section>`;
@@ -321,8 +323,15 @@ function firstRunHtml() {
   return `<section class="act-empty act-first" aria-labelledby="act-first-title">
       <div><h3 id="act-first-title">No runs yet</h3>
         <p>Activity charts every run: when you worked, where your runs ended up and how long they took. It fills in from your first one.</p></div>
-      <a class="settings-btn-inline act-first-start" href="#new" data-focus="first-run">New conversation</a>
+      <a class="settings-btn-inline act-first-start" href="#new" data-focus="first-run">New run</a>
     </section>`;
+}
+
+// What stands where a chart would: its read is going on, or failed, or found `none`.
+function emptyPlotHtml(feed, what, none, more = '') {
+  const reading = !feedReady(feed);
+  const text = reading ? `Reading ${what.toLowerCase()} times…` : feed.failure ? `${what} times show here once they can be read.` : none;
+  return `<p class="act-plot-empty${more}${reading ? ' is-waiting' : ''}">${text}</p>`;
 }
 
 const statusHtml = () => feedStatusHtml(times, 'times', 'more run time');
@@ -401,7 +410,9 @@ function tabContext() {
   return {
     state, filters, matches, breakdownGroup, pickedCheck, sweep, checks: state.checks,
     breakdown: state.breakdown,
-    rangeLabel: rangeOf().label, timesLoaded: feedReady(times), checksLoaded: feedReady(checkTimes),
+    rangeLabel: rangeOf().label, noTimesHtml: none => emptyPlotHtml(times, 'Run', none),
+    noChecksHtml: (none, more) => emptyPlotHtml(checkTimes, 'Check', none, more),
+    checksRead: feedReady(checkTimes) && !checkTimes.failure, checksFoot: (counted, foot) => feedFoot(checkTimes, 'check', counted, foot),
     slices: trendSlices(state.span), dayLabel, clip, costText, deltaHtml, figureHtml,
     statusHtml, checkStatusHtml: () => feedStatusHtml(checkTimes, 'checks', 'more run'),
   };
@@ -549,7 +560,7 @@ function paceSvg(width, height) {
   const timed = rows.filter(row => row.seconds > 0);
   if (!timed.length) {
     plots.pace = null;
-    return `<p class="act-plot-empty${feedReady(times) ? '' : ' is-waiting'}">${!feedReady(times) ? 'Reading run times…' : 'No finished runs with a working time here yet. A run is timed once it is merged or completed.'}</p>`;
+    return emptyPlotHtml(times, 'Run', 'No finished runs with a working time here yet. A run is timed once it is merged or completed.');
   }
   const lanesCount = Math.min(6, new Set(timed.map(row => row[facet].key)).size);
   const rowHeight = Math.max(27, Math.min(height > PLOT_HEIGHTS.lower.usual ? 64 : 46, Math.floor((height - 28) / lanesCount)));
@@ -1212,7 +1223,7 @@ function makeFeed(machine, part, what, cacheKey, field) {
         feed.etag = '';
       }
       feed.pending = 0;
-      feed.failure = `${machine.current ? '' : machine.name + ': '}${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : error.message || 'The request failed.'}`;
+      feed.failure = `${machine.current ? '' : machine.name + ': '}${what} could not be read. ${timedOut ? 'Orc took too long to answer.' : failureText(error.message) || 'The request failed.'}`;
     } finally {
       clearTimeout(deadline);
     }

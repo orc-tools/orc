@@ -1,6 +1,7 @@
 import { LINEAR_MARK_SVG, SLACK_MARK_SVG } from '/js/agent-marks.js';
 import { $, announce, esc } from '/js/core.js';
 import { loadingSceneHtml } from '/js/loading-scene.js';
+import { reducedMotion } from '/js/motion.js';
 import { showToast, toast } from '/js/toast.js';
 import { GITHUB_MARK_SVG, openCancel } from '/js/dialogs.js';
 import { cachedConfigData, fetchConfigData } from '/js/config-data.js';
@@ -89,6 +90,8 @@ const ICON_PATHS = {
   tree: '<path d="M8 1.8 3.8 7.2h2.3L3 11.4h10L9.9 7.2h2.3z"/><path d="M8 11.4v2.8"/>',
   star: '<path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/>',
   tick: '<path d="m3 8.5 3.2 3L13 4.5"/>',
+  left: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
+  right: '<path d="m6 3.5 4.5 4.5L6 12.5"/>',
   archive: '<rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>',
 };
 // Drawn on a 40px grid. An outline says what kind of thing sits in it before
@@ -139,6 +142,7 @@ let timer = 0;
 let request = null;
 let snapshot = null;
 let loadError = false;
+let triedAt = 0;
 let query = '';
 let detailPath = null;
 let detail = null;
@@ -478,9 +482,39 @@ function panelHtml({ id }) {
   return `<section id="prs-panel-${id}" class="prs-section" role="tabpanel" aria-labelledby="prs-${id}-title" hidden>${extra}<div id="prs-${id}"></div></section>`;
 }
 
+function tabArrowHtml(side, step) {
+  const label = `Show more tabs to the ${side}`;
+  return `<button type="button" class="prs-tab-arrow" data-tab-step="${step}" aria-label="${label}" title="${label}" aria-controls="prs-tabs" hidden>${icon(side)}</button>`;
+}
+
 function listsHtml() {
-  return `<div id="prs-lists" class="prs-lists"><div id="prs-tabs" class="prs-tabs" role="tablist" aria-label="Pull request lists"></div>
+  return `<div id="prs-lists" class="prs-lists"><div class="prs-tab-strip">${tabArrowHtml('left', -1)}<div id="prs-tabs" class="prs-tabs" role="tablist" aria-label="Pull request lists"></div>${tabArrowHtml('right', 1)}</div>
     <div id="prs-panels"></div></div>`;
+}
+
+// Scrolls the strip to the open tab when another opens, and when the board is
+// resized or comes back, since a hidden strip loses its place. One you scroll
+// stays where you leave it. An arrow stands over each end with more tabs past it.
+function fitTabs(resized) {
+  const strip = $('prs-tabs');
+  if (!strip) return;
+  const open = strip.querySelector('[aria-selected="true"]');
+  if (open && (resized || strip.dataset.open !== open.dataset.tab)) {
+    const margin = parseFloat(getComputedStyle(open).scrollMarginLeft);
+    const end = open.offsetLeft + open.offsetWidth + margin - strip.clientWidth;
+    strip.scrollLeft = Math.min(open.offsetLeft - margin, Math.max(strip.scrollLeft, end));
+  }
+  strip.dataset.open = open?.dataset.tab || '';
+  const arrows = [strip.previousElementSibling, strip.nextElementSibling];
+  const pressed = arrows.find(arrow => arrow === document.activeElement);
+  const past = [strip.scrollLeft, strip.scrollWidth - strip.clientWidth - strip.scrollLeft];
+  arrows.forEach((arrow, side) => { arrow.hidden = past[side] <= 1; });
+  if (pressed?.hidden) (arrows.find(arrow => !arrow.hidden) || open)?.focus({ preventScroll: true });
+}
+
+function stepTabs(step) {
+  const strip = $('prs-tabs');
+  strip.scrollBy({ left: step * strip.clientWidth * .8, behavior: reducedMotion() ? 'auto' : 'smooth' });
 }
 
 // Draws a tab and a panel for each list when the set of lists changes, and
@@ -526,6 +560,7 @@ function showTab(onTab = false) {
   // The first tab stands on the panel's square corner; any other needs a foot on both sides.
   lists.dataset.lead = String(current === tabs[0]);
   lists.dataset.loud = String(current?.dataset.tab === 'now' && current.dataset.tone === 'fail');
+  fitTabs(false);
   if (onTab && document.activeElement !== current) (current || $('prs-more-btn')).focus({ preventScroll: true });
 }
 
@@ -1445,7 +1480,7 @@ const slackStale = () => slackOn() && !!snapshot?.fetchedAt && staleSince(snapsh
 
 // One line for both sources. The one that fell behind is named.
 function statusText() {
-  if (loadError) return 'Could not load pull requests. What you see is from the last update.';
+  if (loadError) return `Could not load pull requests. ${snapshot ? 'What you see is from the last update.' : 'Orc keeps trying.'}`;
   if (!snapshot || (snapshot.refreshing && !snapshot.fetchedAt)) return LOADING_TEXT;
   if (refreshing()) return 'Refreshing…';
   if (!snapshot.fetchedAt) return 'Not loaded yet.';
@@ -1456,7 +1491,7 @@ function statusText() {
 // that is what to press. Otherwise Refresh sits in the ⋯ menu.
 function statusMoreHtml() {
   if (refreshing()) return '';
-  if (loadError || (snapshot && !snapshot.fetchedAt)) return ' <button type="button" class="prs-clear-filters" data-refresh data-focus-key="refresh">Refresh</button>';
+  if (loadError || (snapshot && !snapshot.fetchedAt)) return ` <button type="button" class="prs-clear-filters" data-refresh data-focus-key="refresh">${snapshot ? 'Refresh' : 'Try again'}</button>`;
   if (!slackStale()) return '';
   const since = sinceText(snapshot.slack?.fetchedAt);
   return ` · <span class="prs-slack-age">${since ? `Slack last read ${since}` : 'Slack not read yet'}</span>`;
@@ -2122,7 +2157,7 @@ function schedule() {
 
 function pollMs() {
   const states = new Set(Object.values(snapshot?.reviewRuns || {}).map(run => run.state));
-  if (snapshot?.refreshing || states.has('queued') || states.has('starting')) return REFRESHING_POLL_MS;
+  if (!snapshot || snapshot.refreshing || states.has('queued') || states.has('starting')) return REFRESHING_POLL_MS;
   return states.has('reviewing') ? REVIEWING_POLL_MS : IDLE_POLL_MS;
 }
 
@@ -2131,6 +2166,7 @@ function mountDashboardShell() {
   const keepHeadingFocus = !document.activeElement || document.activeElement === document.body || view.contains(document.activeElement);
   delete view.dataset.onboarding;
   view.innerHTML = dashboardShell();
+  $('prs-tabs').addEventListener('scroll', () => fitTabs(false), { passive: true });
   shellKind = 'dashboard';
   $('prs-search').value = query;
   if (keepHeadingFocus) $('pr-manager-title')?.focus();
@@ -2164,9 +2200,15 @@ async function refreshDashboard() {
       renderDashboard();
     }
   } catch {
+    // Try again shows that it tried, however fast it fails.
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, triedAt + 500 - Date.now())));
     if (request === controller) {
       loadError = true;
-      if (shellKind !== 'dashboard') mountDashboardShell();
+      // With nothing loaded there is nothing to search, filter or list.
+      if (!snapshot) {
+        $('pr-manager-view').querySelector('.loading-scene')?.remove();
+        shellKind = 'failed';
+      } else if (shellKind !== 'dashboard') mountDashboardShell();
       renderStatus();
     }
   } finally {
@@ -2184,8 +2226,15 @@ const refreshing = () => refreshAsked || !!snapshot?.refreshing;
 
 async function startRefresh() {
   if (refreshing()) return;
-  refreshAsked = true;
   loadError = false;
+  // Nothing has loaded yet, so read what Orc has before asking GitHub for more.
+  if (!snapshot) {
+    triedAt = Date.now();
+    renderStatus();
+    refreshDashboard();
+    return;
+  }
+  refreshAsked = true;
   renderStatus();
   try {
     const response = await fetch('/api/prs/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -3294,6 +3343,7 @@ function wireView(view) {
     else if (button.dataset.showMore) unfold(button);
     else if (button.dataset.draftsToggle) toggleDrafts(button.dataset.draftsToggle);
     else if (button.dataset.tab) pickTab(button);
+    else if (button.dataset.tabStep) stepTabs(Number(button.dataset.tabStep));
     else if (button.id === 'prs-filters') {
       if ($('prs-filter-menu').hidden) openFilterMenu();
       else closeFilterMenu();
@@ -3497,7 +3547,10 @@ export async function activate({ signal, base, commands, settings, view: registe
   window.addEventListener('pageshow', event => {
     if (event.persisted && isPrHash(location.hash)) showPrManager(location.hash);
   }, { signal });
-  const boardResize = new ResizeObserver(fitFilterMenu);
+  const boardResize = new ResizeObserver(() => {
+    fitFilterMenu();
+    fitTabs(true);
+  });
   boardResize.observe(section);
   const themeObserver = new MutationObserver(() => {
     if (!active || mode !== 'detail') return;

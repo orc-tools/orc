@@ -74,11 +74,17 @@ def _section_url(value):
     return found.rstrip('/') if isinstance(found, str) and URL.fullmatch(found) else None
 
 
+def worker_urls(config_dir):
+    """Return the older sign-in and personal Worker URLs from one config snapshot."""
+    config = read_config(config_dir)
+    return _section_url(config.get(ACCOUNT_KEY)), _section_url(config.get(CONFIG_KEY))
+
+
 def url(config_dir):
     """The Worker this machine talks to: the GitHub sign-in's while it names
     one, else the user's own setup's."""
-    config = read_config(config_dir)
-    return _section_url(config.get(ACCOUNT_KEY)) or _section_url(config.get(CONFIG_KEY))
+    signed_in, own = worker_urls(config_dir)
+    return signed_in or own
 
 
 def credentials(config_dir, keychain=keychain_secrets):
@@ -86,8 +92,7 @@ def credentials(config_dir, keychain=keychain_secrets):
     token while cloudAccount names a Worker and the Keychain holds that
     token, else the own setup's URL and the user's own token. (None, None)
     when neither is set up; WorkerError names a missing Keychain item."""
-    config = read_config(config_dir)
-    signed_in, own = _section_url(config.get(ACCOUNT_KEY)), _section_url(config.get(CONFIG_KEY))
+    signed_in, own = worker_urls(config_dir)
     if signed_in:
         token = keychain.read(MACHINE_SECRET)
         if token:

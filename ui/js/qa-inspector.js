@@ -24,7 +24,7 @@ import { SHORTCUT_IS_MAC } from './shortcuts.js';
 
 // The agent is a plain script, so the modules it measures and names elements
 // with go in front of it with their exports taken off.
-const AGENT = ['/js/measure-gaps.js', '/js/element-facts.js', '/js/qa-inspector-agent.js'];
+const AGENT = ['/vendor/orc-inspector.min.js', '/js/measure-gaps.js', '/js/element-facts.js', '/js/qa-inspector-agent.js'];
 const HEIGHT_KEY = 'orc-qa-inspector-height';
 const DEFAULT_HEIGHT = 360;
 const MIN_HEIGHT = 180;
@@ -81,7 +81,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     pins: [],             // [{id, x, y, visible, missing}]
     draft: null,          // the element and page being annotated
     page: null,           // the agent's page path, from `ready`
-    design: null,         // {root, layers, guides} of the design the page sits beside
+    design: null,         // {root, layers, words, guides} of the design the page sits beside
     height: Number(localStorage.getItem(HEIGHT_KEY)) || DEFAULT_HEIGHT,
   };
 
@@ -126,15 +126,28 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
         <div class="qai-tabs" role="tablist" aria-label="Element details">
           <button type="button" role="tab" data-tab="styles" aria-selected="true">Styles</button>
           <button type="button" role="tab" data-tab="computed" aria-selected="false">Computed</button>
+          <button type="button" role="tab" data-tab="audit" aria-selected="false">Accessibility</button>
         </div>
         <div class="qai-side-body" role="tabpanel"></div>
         <div class="qai-box" aria-label="Box model"></div>
+        <div class="qai-audit" role="tabpanel" aria-label="Accessibility" hidden>
+          <div class="qai-audit-head">
+            <button type="button" class="qa-btn" data-act="audit">Run audit</button>
+            <span role="status"></span>
+          </div>
+          <div class="qai-issues"></div>
+        </div>
       </div>
     </div>`;
   viewport.after(panel);
   const tree = panel.querySelector('.qai-tree');
   const crumbs = panel.querySelector('.qai-crumbs');
   const sideBody = panel.querySelector('.qai-side-body');
+  const tabs = [...panel.querySelectorAll('[role="tab"]')];
+  const auditView = panel.querySelector('.qai-audit');
+  const auditButton = auditView.querySelector('button');
+  const auditStatus = auditView.querySelector('[role="status"]');
+  const issues = auditView.querySelector('.qai-issues');
   const boxView = panel.querySelector('.qai-box');
   const status = panel.querySelector('.qai-status');
   const copyButton = panel.querySelector('.qai-copy');
@@ -188,7 +201,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     if (!target && !native()) return Promise.resolve(null);
     const id = 'c' + (++lastId);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { replies.delete(id); resolve(null); }, 5000);
+      const timer = setTimeout(() => { replies.delete(id); resolve(null); }, cmd.type === 'audit' ? 30000 : 5000);
       replies.set(id, { resolve, reject, timer });
       if (target) target.postMessage({ orcInspector: 'command', id, command: cmd }, '*');
       else post({ action: 'inspector', command: { ...cmd, id } });
@@ -263,7 +276,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
       case 'escape':
         stopPicking();
         return;
-      // Where the design's parts are on the page, and the pair picked there.
+      // Where the design's parts are on the page, and the ones pointed at and picked there.
       case 'place':
         // Parts can be picked as soon as the design is on the page; after
         // that Inspect is the person's to turn off, to use the app.
@@ -274,7 +287,8 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
         onDesign(message);
         return;
       case 'layers':
-      case 'aim':
+      case 'point':
+      case 'press':
       case 'alt':
         onDesign(message);
         return;
@@ -287,6 +301,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
 
   // A new page: nothing on it is picked, and its pins are its own.
   function pageChanged() {
+    resetAudit();
     state.details = null;
     state.pins = [];
     state.children.clear();
@@ -323,7 +338,9 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
   }
 
   function pushDesign() {
-    if (state.design && state.available) tell({ type: 'design', root: state.design.root, layers: state.design.layers, guides: state.design.guides });
+    if (!state.design || !state.available) return;
+    const { root, layers, words, guides } = state.design;
+    tell({ type: 'design', root, layers, words, guides });
   }
 
   function startPicking() {
@@ -367,6 +384,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
   }
 
   function closePanel() {
+    resetAudit();
     state.open = false;
     state.picking = false;
     state.details = null;
@@ -403,10 +421,47 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     if (reveal) requestAnimationFrame(() => tree.querySelector('.qai-row.sel')?.scrollIntoView({ block: 'nearest' }));
   }
 
-  async function select(node) {
+  async function select(node, reveal = false) {
+    const version = auditVersion;
     let details = null;
-    try { details = await command({ type: 'select', node }); } catch {}
-    if (details) showDetails(details);
+    try { details = await command({ type: 'select', node, reveal }); } catch {}
+    if (reveal && version !== auditVersion) return;
+    if (details) showDetails(details, { reveal });
+    else if (reveal) auditStatus.textContent = 'Element unavailable. Run the audit again.';
+  }
+
+  // Keep the audit separate from the live tree: DOM changes refresh the tree,
+  // not the report, its scroll position or the focused result.
+  let auditVersion = 0;
+  function resetAudit() {
+    auditVersion++;
+    auditButton.removeAttribute('aria-disabled');
+    auditStatus.textContent = 'Check this page with axe, excluding embedded frames.';
+    issues.replaceChildren();
+  }
+
+  async function runAudit() {
+    if (auditButton.hasAttribute('aria-disabled')) return;
+    stopPicking();
+    const version = ++auditVersion;
+    auditButton.setAttribute('aria-disabled', 'true');
+    auditStatus.textContent = 'Checking this page…';
+    issues.replaceChildren();
+    const result = await command({ type: 'audit' }).catch(() => null);
+    if (version !== auditVersion) return;
+    auditButton.removeAttribute('aria-disabled');
+    if (!result) {
+      auditStatus.textContent = 'Could not check this page. Try again.';
+      return;
+    }
+    const { total, incomplete } = result;
+    let summary = total ? `${total} ${total === 1 ? 'issue' : 'issues'}.` : 'Axe found no issues.';
+    if (total > result.issues.length) summary += ` Showing the first ${result.issues.length}.`;
+    if (incomplete) summary += ` ${incomplete} ${incomplete === 1 ? 'check needs' : 'checks need'} review.`;
+    auditStatus.textContent = summary;
+    issues.innerHTML = result.issues.map(issue => `<button type="button" class="qai-issue" data-node="${escapeHtml(issue.node)}">
+      ${escapeHtml(issue.help)}<span>${escapeHtml(issue.impact)} · <code>${escapeHtml(issue.selector)}</code></span>
+    </button>`).join('');
   }
 
   async function toggleNode(node) {
@@ -499,8 +554,14 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     drawTree();
     const details = state.details;
     copyButton.disabled = !details;
-    for (const tab of panel.querySelectorAll('[role="tab"]')) tab.setAttribute('aria-selected', String(tab.dataset.tab === state.tab));
-    if (!details) {
+    for (const tab of tabs) {
+      const active = tab.dataset.tab === state.tab;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    auditView.hidden = state.tab !== 'audit';
+    sideBody.hidden = !auditView.hidden;
+    if (!details || !auditView.hidden) {
       sideBody.innerHTML = '';
       boxView.hidden = true;
       return;
@@ -576,7 +637,9 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     rows.push(row('Font', escapeHtml(tip.font)));
     rows.push(row('Background', `${swatchOf(tip.background)}${escapeHtml(tip.background)}${tip.gradient ? ' <span class="qai-none">in a gradient</span>' : ''}`));
     if (tip.contrast != null) {
-      rows.push(row('Contrast', `${Number(tip.contrast).toFixed(1)}${tip.contrastPasses ? ', passes AA' : ', below AA'}`, tip.contrastPasses ? '' : ' class="qai-bad"'));
+      const ratio = Number(tip.contrast).toFixed(2);
+      const below = Number(ratio) > tip.contrast && (ratio === '4.50' || ratio === '3.00');
+      rows.push(row('Contrast', `${below ? '&lt;' : ''}${ratio}${tip.contrastPasses ? ', passes AA' : ', below AA'}`, tip.contrastPasses ? '' : ' class="qai-bad"'));
     }
     rows.push('<span class="qai-tip-sep" aria-hidden="true"></span>');
     rows.push(row('Name', tip.label ? escapeHtml(tip.label) : '<span class="qai-none">none</span>'));
@@ -617,7 +680,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
       parts.push(`<div class="qai-tip" data-qa-cutout="show" data-qa-cutout-radius="8">${tipHtml(state.hover.tip)}</div>`);
     }
     for (const label of state.labels) {
-      const kind = label.kind === 'size' ? 'size' : label.vertical ? 'gap v' : 'gap h';
+      const kind = `${label.kind === 'gap' ? `gap ${label.vertical ? 'v' : 'h'}` : label.kind === 'tag' ? 'tag' : 'size'}${label.off ? ' is-off' : ''}`;
       parts.push(`<span class="qai-pill ${kind}" data-qa-cutout="show" data-qa-cutout-radius="4" style="left:calc(${label.x}px * var(--qa-page-scale, 1));top:calc(${label.y}px * var(--qa-page-scale, 1))">${escapeHtml(label.text)}</span>`);
     }
     layer.innerHTML = parts.join('');
@@ -767,6 +830,16 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
 
   inspectButton.addEventListener('click', toggleInspect);
   annotateButton.addEventListener('click', toggleAnnotate);
+  auditButton.addEventListener('click', runAudit);
+  panel.querySelector('.qai-tabs').addEventListener('keydown', event => {
+    const index = tabs.indexOf(event.target);
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    const tab = tabs[(next + tabs.length) % tabs.length];
+    tab.click();
+    tab.focus();
+  });
 
   panel.addEventListener('click', event => {
     const control = event.target.closest('[data-act], [data-tab], [data-node]');
@@ -781,7 +854,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     const row = event.target.closest('[data-node]');
     if (!row) return;
     if (event.target.closest('[data-act="twisty"]')) return toggleNode(row.dataset.node);
-    select(row.dataset.node);
+    select(row.dataset.node, issues.contains(row));
   });
   panel.addEventListener('dblclick', event => {
     const row = event.target.closest('.qai-row[data-node][aria-expanded]');
@@ -790,7 +863,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
   // Pointing at a row in the tree shows that element on the page.
   let marked = null;
   panel.addEventListener('pointerover', event => {
-    const node = event.target.closest?.('.qai-row[data-node], .qai-crumb')?.dataset.node || null;
+    const node = event.target.closest?.('[data-node]')?.dataset.node || null;
     if (state.draft || node === marked) return;
     marked = node;
     tell({ type: 'mark', node });
@@ -955,6 +1028,7 @@ export function createInspector({ pageView, viewport, toolbar, native, post, fra
     enterTab() { tell({ type: 'ready' }); },
     // The browser started loading another page.
     navigating() {
+      resetAudit();
       state.page = null;
       state.hover = null;
       state.labels = [];

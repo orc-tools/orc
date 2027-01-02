@@ -1,4 +1,4 @@
-import { announce, esc, fileUrl } from './core.js';
+import { esc, fileUrl, showToast } from './core.js';
 import { DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, designVariationLabel } from './design-state.js';
 
 const VALID_VARIATIONS = new Set(['subtle', 'balanced', 'bold', 'wild']);
@@ -190,6 +190,6 @@ export async function showDesignRound(view, picker, redraw) {
     view.root.querySelector(picker.dataset.designShow ? '[data-design-show]' : '[data-design-round]')?.focus({ preventScroll: true });
   } catch {
     picker.value = String(view.historyRound?.round || latest.round);
-    announce('Could not open that design round. Try again.');
+    showToast('Could not open that design round. Try again.');
   } finally { picker.disabled = false; }
 }

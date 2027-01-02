@@ -3,7 +3,7 @@
 The screen at #postgres starts with quick start, the databases Orc found
 (discovery.py), and keeps saved connections as tabs (store.py). Each tab
 browses its database's tables and runs SQL over one connection Orc holds
-open for it (sessions.py, speaking Postgres itself through pg_wire.py).
+open for it (sessions.py, using the bundled pg8000 driver).
 
 Every route answers Orc on this Mac alone: a paired phone or a linked
 laptop never sees the connections, their passwords or their data.

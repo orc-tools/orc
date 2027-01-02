@@ -7,6 +7,8 @@ import { chatTabAvailable } from './chat-timeline.js';
 import { landingTab, openSameRunPlan } from './plan-reveal.js';
 import { matchingPrUrl, prBadgeHtml, prQuery, prReviewCardHtml, resolvePrUrls } from './pr-badge.js';
 import { bindHoverCard } from './hover-card.js';
+import { autoUpdate } from '../vendor/orc-ds.min.js';
+import { placeTip } from './floating.js';
 import { pressHold } from './press-hold.js';
 import { focusPhonePrompt } from './phone-shell.js';
 import { loadStyle } from './lazy-css.js';
@@ -49,7 +51,7 @@ if (globalThis.document?.addEventListener) {
 }
 
 const NO_RUNS_HTML = '<p><strong>No runs yet</strong></p><p>Your first run will show up here.</p>';
-const HIDDEN_LAPTOPS_EMPTY_HTML = '<p><strong>No runs shown</strong></p><p>Runs from hidden laptops are hidden.</p>';
+const HIDDEN_LAPTOPS_EMPTY_HTML = '<p><strong>No runs shown</strong></p><p>Laptops taken out of the combined list keep their own.</p>';
 const WORKER_ROLE_LABELS = {
   research: 'Research', implementation: 'Implementation', review: 'Review',
   design: 'Design', test: 'Test', general: 'General',
@@ -379,7 +381,7 @@ function changePriorityOrder(next) {
   return true;
 }
 const priorityRunTitle = id => {
-  const meta = runs.find(run => run.id === id)?.meta || {};
+  const meta = (runs.find(run => run.id === id) || linkedRunRow(id))?.meta || {};
   return meta.title || meta.sourceRef || id;
 };
 export function priorityPosition(id) {
@@ -471,15 +473,19 @@ export function runSettleAction(id) {
   return isSettledByHand(id) ? 'unsettle' : 'settle';
 }
 
-export function settleLinkedRun(id, action) {
+// A linked computer's run as its row shows it.
+export const linkedRunRow = id => renderedLinkedTargets.get(id);
+// Opens the run on its own computer, which then does what `request` asks:
+// `{ settle: 'settle' | 'undo' }`, or `{ action }` for any other menu item.
+export function actOnLinkedRun(id, request) {
   const target = renderedLinkedTargets.get(id);
   if (target) {
-    visitLinkedRun(target.owner, target.originalId, '#' + encodeURIComponent(target.originalId), action);
+    visitLinkedRun(target.owner, target.originalId, '#' + encodeURIComponent(target.originalId), request);
     return true;
   }
   const row = [...document.querySelectorAll('#list .run[data-owner]')].find(el => el.dataset.id === id);
   if (row) {
-    visitLinkedRun(row.dataset.owner, row.dataset.original, '#' + encodeURIComponent(row.dataset.original), action);
+    visitLinkedRun(row.dataset.owner, row.dataset.original, '#' + encodeURIComponent(row.dataset.original), request);
     return true;
   }
   return false;
@@ -1661,6 +1667,7 @@ let lastSettledTotal = 0;
 let onRowInserted = null;
 let onRowRemoved = null;
 let onListReconciled = null;
+let onRowsDrawn = null;
 
 function htmlToElement(html) {
   if (!htmlTemplateEl) htmlTemplateEl = document.createElement('template');
@@ -2325,8 +2332,12 @@ function waitingStepRowHtml(r, last, withProject, owner) {
 // links to the package view when provided, otherwise to the external thread.
 const THREAD_OUT_ICON = '<svg class="thread-out" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>';
 const THREAD_REST_MS = 7 * 86400000;
+function swipeCueHtml(label) {
+  return `<span class="settle-swipe-cue" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>${label}</span>`;
+}
+
 function threadRowHtml(r, withProject, textQuery, now) {
-  const { href, url, place, messages, state } = r.thread;
+  const { href, url, place, messages, state, archiveKey } = r.thread;
   const stateLabel = threadStateLabel(state);
   const needsYou = state === 'waiting' || state === 'approval';
   const destination = href ? (href === location.hash ? ' aria-current="page"' : '') : ' target="_blank" rel="noopener"';
@@ -2337,7 +2348,8 @@ function threadRowHtml(r, withProject, textQuery, now) {
     ? `${path ? projectIconHtml(path, label) : ''}<span class="run-project-name">${esc(label)}</span>` : '';
   const age = runAgeHtml(r, now);
   const meta = `<span class="sub-tags">${stateLabel ? `<span class="state-tag state-${state}" data-part="state-tag" data-state="${state}">${stateLabel}</span>` : ''}${messages ? `<span>${messages} ${messages === 1 ? 'message' : 'messages'}</span>` : ''}</span><span class="run-end">${age}${href ? '' : THREAD_OUT_ICON}</span>`;
-  return `<div class="run run-thread${needsYou ? ' needs-you' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="thread">
+  return `<div class="run run-thread${needsYou ? ' needs-you' : ''}" data-id="${esc(r.id)}" data-part="run-row" data-state="thread"${archiveKey ? ` data-archive-key="${esc(archiveKey)}"` : ''}>
+    ${archiveKey ? `<div class="run-actions">${swipeCueHtml('Archive')}</div>` : ''}
     <div class="run-project" data-part="run-project"><span class="thread-tag" aria-hidden="true">${mark}</span>${where}</div>
     <a class="run-link" href="${esc(href || url)}"${destination} data-id="${esc(r.id)}" title="${esc(href ? r.meta.title : `${r.meta.title} (opens in ${agent})`)}"><div class="name" data-part="run-title"><span class="sr-only">${esc(agent)} thread — </span>${highlightSearchMatch(r.meta.title, textQuery)}</div></a>
     <div class="sub" data-part="run-meta">${meta}</div>
@@ -3017,12 +3029,12 @@ function renderSidebarRows({ runs: computerRuns, settledAt, ownerOf, computers, 
     // and a row a fork toggle shows are listed for another reason, and keep it.
     const settledInList = !q && !shelved && !revealed && settledIds.has(r.id);
     // Settle / Unsettle live at the top of #run-menu; keep a non-interactive
-    // swipe cue on live local rows for the phone left-swipe gesture.
+    // swipe cue on live rows for the left-swipe gesture.
     const settleAction = settledByHand ? 'unsettle' : (shelved || settledInList ? null : 'settle');
     renderedSettleActions.set(r.id, settleAction);
-    if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, { owner: r.owner, originalId: r.originalId });
-    const swipeCue = !r.owner && settleAction === 'settle'
-      ? '<span class="settle-swipe-cue" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settle</span>'
+    if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, r);
+    const swipeCue = settleAction === 'settle'
+      ? swipeCueHtml('Settle')
       : '';
     const priorityRootId = !shelved && priorityRoot.get(r.id);
     // The reader is on this run already; opening it reports it read.
@@ -3326,7 +3338,7 @@ function renderSidebarRows({ runs: computerRuns, settledAt, ownerOf, computers, 
       renderedRunIds.add(r.id);
       const settleAction = settledByHand ? 'unsettle' : (shelved || settledInList ? null : 'settle');
       renderedSettleActions.set(r.id, settleAction);
-      if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, { owner: r.owner, originalId: r.originalId });
+      if (r.owner && r.originalId) renderedLinkedTargets.set(r.id, r);
       return { cacheKey, r, el: cached.el, active: isActive };
     }
 
@@ -3658,6 +3670,7 @@ function renderSidebarRows({ runs: computerRuns, settledAt, ownerOf, computers, 
     syncSearchFilterPicker({ announceChange: false, preserveActive: true });
   }
   revealOpenRunRow(revealPending, revealPendingInsets, { instant: skipRevealThisPass });
+  onRowsDrawn?.(pendingCreations.map(slot => slot.el));
   return cleared;
 }
 let searchAnnounceTimer;
@@ -3723,9 +3736,10 @@ const shelfSize = new ResizeObserver(([entry]) => {
 // A row's tags stay on one line. They are drawn most needed first, so when the
 // row is too narrow the ones that run past its edge drop whole, from the end,
 // and the line's hover title names them. The run's state never drops; on a row
-// too narrow for it alone it shortens instead. The tag line's width comes from
-// the row, not its tags, so hiding one never makes the observer below fire
-// again.
+// too narrow for it alone it shortens instead. A PR you searched for by number
+// keeps that number, and the state shortens beside it. The tag line's width
+// comes from the row, not its tags, so hiding one never makes the observer
+// below fire again.
 export function fitRunTagsBatch(lines) {
   const restoreNumber = tag => {
     if (tag.dataset?.prNumber && tag.lastChild.data === 'PR') tag.lastChild.data = tag.dataset.prNumber;
@@ -3751,17 +3765,18 @@ export function fitRunTagsBatch(lines) {
     const state = tags.findIndex(tag => tag.classList.contains('state-tag'));
     const first = tags.findIndex((tag, i) => i > state && tag.getBoundingClientRect().right > edge);
     const stateSqueezed = state >= 0 && tags[state].getBoundingClientRect().right > edge;
-    results.push({ line, tags, state, first, stateSqueezed, edge });
+    const found = first < 0 ? -1 : tags.findIndex((tag, i) => i >= first && tag.dataset?.prFound != null);
+    results.push({ line, tags, state, first, stateSqueezed, found, edge });
   }
   // Only a number that would drop the link needs a second, batched measurement.
-  const crowded = results.filter(row => row.tags[row.first]?.dataset?.prNumber);
+  const crowded = results.filter(row => row.found < 0 && row.tags[row.first]?.dataset?.prNumber);
   for (const row of crowded) row.tags[row.first].lastChild.data = 'PR';
   for (const row of crowded) {
     row.first = row.tags.findIndex((tag, i) => i >= row.first && tag.getBoundingClientRect().right > row.edge);
   }
-  for (const { line, tags, state, first, stateSqueezed } of results) {
+  for (const { line, tags, state, first, stateSqueezed, found } of results) {
     if (first >= 0) {
-      const dropped = tags.slice(first);
+      const dropped = found < 0 ? tags.slice(first) : tags.filter((_, i) => i > state && i !== found);
       for (const tag of dropped) {
         tag.classList.add('tag-dropped');
         restoreNumber(tag);
@@ -3774,7 +3789,7 @@ export function fitRunTagsBatch(lines) {
       }).filter(Boolean);
       if (names.length) line.title = `Also: ${names.join(', ')}`;
     }
-    if (stateSqueezed) tags[state].classList.add('tag-squeezed');
+    if (stateSqueezed || (found >= 0 && state >= 0)) tags[state].classList.add('tag-squeezed');
   }
 }
 export function fitRunTags(line) {
@@ -3833,6 +3848,13 @@ onRowRemoved = el => {
   visibleTagLines.delete(line);
   pendingTagLines.delete(line);
 };
+// A row drawn again starts with every tag showing. The observers only fit it a
+// few frames later, so fit the rows in view now, before their tags are painted
+// over the age.
+onRowsDrawn = rows => fitRunTagsBatch(rows.filter(row => {
+  const box = row?.getBoundingClientRect();
+  return box && box.bottom > 0 && box.top < innerHeight;
+}).map(row => row.querySelector('.sub-tags')));
 onListReconciled = () => {
   const list = $('list');
   const shelf = list.querySelector(':scope > .settled-heading');
@@ -3856,13 +3878,13 @@ function markSidebarRunRead(id, { redraw = true } = {}) {
   if (typeof markRunRead === 'function') markRunRead(opening, { redraw });
 }
 
-function openLinkedRow(row, event, settle) {
+function openLinkedRow(row, event) {
   event.preventDefault();
   const destination = event.target.closest('.run-plan-link, [data-task-wait]');
   const hash = destination?.hash || '#' + encodeURIComponent(row.dataset.original);
   const { owner, original } = row.dataset;
-  if (destination || settle || !laptops.length || isAsleep(laptops.find(item => item.id === owner))) {
-    return visitLinkedRun(owner, original, hash, settle);
+  if (destination || !laptops.length || isAsleep(laptops.find(item => item.id === owner))) {
+    return visitLinkedRun(owner, original, hash);
   }
   if (openingLinkedRow) return;
   const controller = new AbortController();
@@ -3901,10 +3923,10 @@ function openLinkedRow(row, event, settle) {
   });
 }
 
-function visitLinkedRun(owner, id, hash, settle, signal) {
+function visitLinkedRun(owner, id, hash, request, signal) {
   const list = captureSidebarSwitchState();
   if (signal) list.preview = sidebarPreview(owner, rowDomCache.values(), settledAt, list.group === 'project');
-  return openLaptop(owner, hash || '#' + encodeURIComponent(id), { settle, id, list }, undefined, signal);
+  return openLaptop(owner, hash || '#' + encodeURIComponent(id), { ...request, id, list }, undefined, signal);
 }
 
 window.addEventListener('hashchange', () => {
@@ -3960,7 +3982,13 @@ for (const type of ['pointerenter', 'focusin']) {
 
 $('list').addEventListener('orc:settle-swipe-start', () => { listSwipes++; });
 $('list').addEventListener('orc:settle-swipe', async ({ detail: { id, row } }) => {
-  if (id) await settleSwiped(id, row);
+  if (id && row.dataset.archiveKey) {
+    activeThreadSource()?.archive?.(id, row.dataset.archiveKey);
+    await returnSettleSwipe(row);
+  } else if (id && row.dataset.owner) {
+    actOnLinkedRun(id, { settle: 'settle' });
+    await returnSettleSwipe(row);
+  } else if (id) await settleSwiped(id, row);
   listSwipes--;
   if (listRenderPending && !listPress.held) renderList();
 });
@@ -4637,6 +4665,7 @@ function sortByItemHtml([value, label]) {
     + 'Drag runs to set their order. Orc only uses this order to pick which run starts next when <b>Queue mode</b> is on in Settings.</span>');
 }
 function renderFilterMenu() {
+  hideMenuNote();
   const rows = filterViews.map(v => `<div class="view-row">
       <button type="button" role="menuitemradio" aria-checked="${v.id === activeViewId}" data-view="${esc(v.id)}">${esc(v.name)}</button>
       <span class="view-actions">
@@ -4720,30 +4749,18 @@ filterMenu.addEventListener('open', renderFilterMenu);
 // click or the menu closes. It lives in the top layer because the menu panel
 // clips anything that hangs outside it.
 let menuNotePinned = false;
-function placeMenuNote(button, note) {
-  const at = button.getBoundingClientRect();
-  const box = note.getBoundingClientRect();
-  const gap = 12, edge = 8;
-  const beside = at.right + gap + box.width <= innerWidth - edge;
-  const left = beside ? at.right + gap : Math.max(edge, Math.min(at.right - box.width, innerWidth - edge - box.width));
-  const wanted = beside ? at.top + at.height / 2 - box.height / 2 : at.top - gap - box.height;
-  const top = Math.max(edge, Math.min(wanted, innerHeight - edge - box.height));
-  note.dataset.placement = beside ? 'right' : 'above';
-  note.style.left = `${left}px`;
-  note.style.top = `${top}px`;
-  note.style.setProperty('--arrow-at', beside
-    ? `${at.top + at.height / 2 - top}px`
-    : `${at.left + at.width / 2 - left}px`);
-}
+let stopMenuNote;
 function showMenuNote(button) {
   const note = button.parentElement.querySelector('.menu-note');
-  if (!note) return;
-  if (!note.matches(':popover-open')) note.showPopover();
-  placeMenuNote(button, note);
+  if (!note || note.matches(':popover-open')) return;
+  note.showPopover();
+  stopMenuNote = autoUpdate(button, note, () => placeTip(button, note, 'right', 12));
 }
-function hideMenuNote(button) {
+function hideMenuNote() {
   menuNotePinned = false;
-  const note = button?.parentElement.querySelector('.menu-note');
+  stopMenuNote?.();
+  stopMenuNote = null;
+  const note = $('priority-info-note');
   if (note?.matches(':popover-open')) note.hidePopover();
 }
 const menuItems = $('filter-menu-items');
@@ -4752,7 +4769,7 @@ menuItems.addEventListener('click', e => {
   if (!button) return;
   // <orc-menu> closes on any item click it sees undefaulted.
   e.preventDefault();
-  if (menuNotePinned) { hideMenuNote(button); return; }
+  if (menuNotePinned) { hideMenuNote(); return; }
   showMenuNote(button);
   menuNotePinned = true;
 });
@@ -4761,10 +4778,10 @@ for (const [type, show] of [['pointerover', true], ['focusin', true], ['pointero
     const button = e.target.closest?.('[data-priority-info]');
     if (!button || button.contains(e.relatedTarget)) return;
     if (show) showMenuNote(button);
-    else if (!menuNotePinned && !(type === 'pointerout' && button === document.activeElement)) hideMenuNote(button);
+    else if (!menuNotePinned && !(type === 'pointerout' && button === document.activeElement)) hideMenuNote();
   });
 }
-filterMenu.addEventListener('close', () => hideMenuNote(menuItems.querySelector('[data-priority-info]')));
+filterMenu.addEventListener('close', hideMenuNote);
 filterMenu.addEventListener('click', e => {
   const btn = e.target.closest('button');
   if (!btn) return;
@@ -5069,16 +5086,17 @@ laptopArrival?.then(payload => {
   } else {
     renderList();
   }
-  if (!payload.settle || !payload.id) return;
+  if (!(payload.settle || payload.action) || !payload.id) return;
   // Wait for the destination's own records before using its normal checks,
-  // confirmation and session cleanup. A hash alone never requests Settle.
+  // confirmation and session cleanup. A hash alone never requests an action.
   const apply = () => {
     if (location.hash !== '#' + encodeURIComponent(payload.id)) return;
     if (!runs.some(run => run.id === payload.id)) {
       document.addEventListener('orc:runs', apply, { once: true });
       return;
     }
-    toggleSettle(payload.id, { unsettle: payload.settle === 'undo' });
+    if (payload.settle) toggleSettle(payload.id, { unsettle: payload.settle === 'undo' });
+    else document.dispatchEvent(new CustomEvent('orc:arriving-action', { detail: payload }));
   };
   apply();
 });

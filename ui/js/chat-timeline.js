@@ -1126,11 +1126,15 @@ export function chatRows(items, {
     rows.push({ kind: 'notice', id: 'queue-error', item: { id: 'queue-error', kind: 'notice', tone: 'error',
       text: `Couldn't send the queued messages: ${queueError}. Orc tries again every 15 seconds.` } });
   }
-  if (!rows.some(row => row.id !== 'permission-fallback')) {
-    // Before the session's first transcript write, a spinner stands in for
-    // the empty chat; its text is read out but not shown.
-    rows.push(transcriptState === 'waiting'
-      ? { kind: 'empty', id: 'empty', loading: true, text: `Waiting for ${agentName} to start its session.` }
+  if (transcriptState === 'failed') {
+    // Last, because Chat opens at its end and the run's cards can fill the screen.
+    rows.push({ kind: 'empty', id: 'empty', failed: true, text: "Couldn't load this chat. Orc keeps trying." });
+  } else if (!rows.some(row => row.id !== 'permission-fallback')) {
+    // While Orc reads the chat, and before the session's first transcript write,
+    // a spinner stands in for the empty chat; its text is read out but not shown.
+    const opening = transcriptState === 'loading';
+    rows.push(opening || transcriptState === 'waiting'
+      ? { kind: 'empty', id: 'empty', loading: true, opening, text: opening ? 'Loading this chat.' : `Waiting for ${agentName} to start its session.` }
       : { kind: 'empty', id: 'empty', text: 'No messages yet.' });
   }
   return rows;

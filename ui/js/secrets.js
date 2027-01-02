@@ -2,7 +2,7 @@
 // it here and the server writes it to the local credential store. The value
 // leaves the page once, in the save request, and is never kept in storage or
 // a draft.
-import { announce, esc } from './core.js';
+import { announce, dateStamp, esc } from './core.js';
 import { secretStoreName } from './platform.js';
 
 const errors = new Map();
@@ -227,7 +227,7 @@ export async function mountSecretSettings() {
     const lock = editing !== null ? ' disabled' : '';
     list.innerHTML = data.secrets.length ? data.secrets.map(entry => `<li class="secret-row">
         <span class="secret-row-text"><code translate="no">${esc(entry.name)}</code>
-        <span class="settings-note">${entry.present ? 'In ' + secretStoreName() : 'Missing from ' + secretStoreName()}</span></span>
+        <span class="settings-note">${entry.present ? 'In ' + secretStoreName() : 'Missing from ' + secretStoreName()}${entry.present && entry.expiresAt ? ` until ${esc(dateStamp(new Date(entry.expiresAt), { withYear: false }))}` : ''}</span></span>
         ${local ? `<span class="secret-row-actions">
           <button type="button" class="settings-btn-inline" data-secret-edit="${esc(entry.name)}" aria-label="Edit ${esc(entry.name)}"${lock}>Edit</button>
           <button type="button" class="settings-btn-inline" data-secret-delete="${esc(entry.name)}" aria-label="Delete ${esc(entry.name)}"${lock}>Delete</button>

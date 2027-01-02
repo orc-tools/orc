@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -69,6 +70,44 @@ def git(repo, *args):
 
 def runtime_home():
     return Path(os.environ.get('ORC_HOME', Path.home() / '.orc')) / 'runtime'
+
+
+def prepare_ui(root, tools=None):
+    """Build only in a fresh staging tree. Signed releases and cached installs
+    already carry the bundle, so they never need a JavaScript toolchain."""
+    ui = Path(root) / 'ui'
+    dist = ui / 'dist'
+    if not (ui / 'index.html').is_file() or not (ui / 'index.html').stat().st_size:
+        raise ValueError('UI is missing its index.html')
+    if tools is not None:
+        try:
+            subprocess.run(['node', 'ui/build.mjs', '--tools', str(tools)], cwd=root,
+                           env=git_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           check=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError('UI build failed. Check Node and run pnpm install --frozen-lockfile '
+                             f'in {tools}. See the build log for details: {error}') from error
+
+    # The builder hashes every emitted file, including chunks imported only
+    # by another chunk. Checking just the boot files misses interrupted copies.
+    manifest = json.loads((dist / 'manifest.json').read_bytes())
+    digest = hashlib.sha256()
+    assets = set()
+    for path in sorted(dist.iterdir()):
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f'Invalid UI asset: {path.name}')
+        if path.name == 'manifest.json':
+            continue
+        if path.suffix not in ('.css', '.js'):
+            raise ValueError(f'Unexpected UI asset: {path.name}')
+        assets.add(path.name)
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    if (not {'core.css', 'main.js'} <= assets or not isinstance(manifest, dict)
+            or manifest.get('js') != '/dist/main.js' or manifest.get('css') != '/dist/core.css'
+            or manifest.get('version') != digest.hexdigest()[:12]):
+        raise ValueError('UI bundle is incomplete or does not match its manifest')
+    return assets | {'manifest.json'}
 
 
 def read_state():
@@ -1544,7 +1583,7 @@ def installed(repo, commit, artifact=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'retry', 'refresh', 'status', 'installed', 'catch-up', 'sync',
+    parser.add_argument('action', choices=['check', 'retry', 'refresh', 'status', 'installed', 'prepare-ui', 'catch-up', 'sync',
                                            'install-release'])
     parser.add_argument('--version', default='')
     parser.add_argument('--repo', required=True)
@@ -1555,6 +1594,13 @@ def main():
     parser.add_argument('--peer', default='The linked laptop')
     parser.add_argument('--result', default='')
     args = parser.parse_args()
+    if args.action == 'prepare-ui':
+        try:
+            prepare_ui(Path(__file__).resolve().parents[1], None if args.artifact else args.repo)
+        except (OSError, ValueError) as error:
+            print(f'ERROR: {error}', file=sys.stderr)
+            return 1
+        return 0
     if args.action == 'catch-up':
         result = {**catch_up(args.repo, args.commit, args.peer), 'peerCommit': args.commit, 'at': time.time()}
         if args.result:

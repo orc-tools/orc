@@ -6,7 +6,6 @@ import { SHORTCUT_IS_MAC } from './shortcuts.js';
 import { defaultCostCurrency, exchangeRate, validCostCurrency } from './currency.js';
 import { $, absoluteStamp, announce, esc, focusTemporarily, revealRailKey, showMainView } from './core.js';
 import { compactAge, focusControl, projectIconHtml } from './filters.js';
-import { releaseUpdateBadgeHtml } from './desktop-update.js';
 import { paintedFunMode, pickableFunModes } from './fun-modes.js';
 import { enabledHarnesses } from './harnesses.js';
 import { defaultPrPushAction, knownPrPushAction, prPushActions, reviewRequestName } from './run-presentation.js';
@@ -976,7 +975,7 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
   const versionBadge = breadcrumb
     ? `<span id="changelog-version" class="settings-version"${version ? ` aria-label="Version ${esc(version)}"` : ' hidden'}>${esc(version)}</span>`
     : `<a id="settings-version" class="settings-version" href="#changelog"${version ? ` aria-label="View changelog for version ${esc(version)}"` : ' hidden'}>${esc(version)}</a>`;
-  const versionRow = `<span class="cp-version-row">${versionBadge}${breadcrumb ? '' : releaseUpdateBadgeHtml()}</span>`;
+  const versionRow = `<span class="cp-version-row">${versionBadge}</span>`;
   // <orc-theme-toggle> draws its own monitor, sun and moon icons and writes its
   // own "Theme: <mode> — switch to <next>" name from the document's controller.
   const themeButton = breadcrumb ? '' : '<orc-theme-toggle id="theme-btn"></orc-theme-toggle>';
@@ -993,19 +992,6 @@ export function settingsHeaderHtml({ version = settingsData?.version || '', brea
 }
 
 export function settingsSkeletonHtml(inner, activeProjectKey = null, backOptions = null) {
-  const view = $('settings-view');
-  const focusedBadge = view?.querySelector('[data-release-badge]:focus');
-  if (focusedBadge) {
-    // The caller replaces the header immediately. On a cold load it can also
-    // focus the new heading before the replacement badge can take focus.
-    queueMicrotask(() => {
-      if (focusedBadge.isConnected || view.hidden) return;
-      const active = document.activeElement;
-      if (active === document.body || active === view.querySelector('#settings-head h2')) {
-        view.querySelector('[data-release-badge]:not([hidden])')?.focus({ preventScroll: true });
-      }
-    });
-  }
   const headerOptions = backOptions || (activeProjectKey === null ? undefined : { backHref: '#settings/projects', backLabel: 'Back to projects' });
   return `${settingsHeaderHtml(headerOptions)}<form id="settings-body">${inner}</form>`;
 }

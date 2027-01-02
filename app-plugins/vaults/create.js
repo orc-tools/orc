@@ -1,15 +1,20 @@
 // New vault: what it is called, what it is for and what it draws on, over the
 // star field its page is then built in. And the strip that says how that goes.
-import { announce, esc, watchSignIn } from '/js/core.js';
+import { announce, esc, openSignIn, watchSignIn } from '/js/core.js';
 import { projectIconHtml } from '/js/filters.js';
 import { ncAgents } from '/js/launch-options.js';
 import { createStandaloneSelection, launchSetup } from '/js/launch-selection.js';
 import { ensureLaunchControls } from '/js/secondary-screens.js';
-import { tileHtml, vaultIcon } from './icons.js';
+import { pictureHtml, tileHtml, vaultIcon } from './icons.js';
 import { icon } from './parts.js';
+import { logoFrom } from './settings.js';
+import { removedPlugins, switchVaultPlugin } from './things.js';
 
 const NAME_MAX = 60, SAY_MAX = 8000;
 const CLOUD = '/api/vaults/.cloudflare';
+const DRAWS = 'What you add below goes past while it is built.';
+// How long a name rests before Orc looks for the project in it.
+const REST_MS = 250;
 const PLACEHOLDER = 'What should it show, or help you do? It builds its page from this.';
 
 /** The minutes and seconds since `at`. */
@@ -47,13 +52,14 @@ export function flightStrip({ stop }) {
   };
 }
 
-// Orc's own model picker, for the Claude model that builds the page.
-async function mountPicker(slot, start) {
-  const [selection] = await Promise.all([createStandaloneSelection({ agent: 'claude', ...start }), ensureLaunchControls()]);
-  slot.innerHTML = '<orc-model-picker floating aria-label="Model that builds the page"><div slot="foot"><orc-effort-slider orc></orc-effort-slider></div></orc-model-picker>';
+// Only the page builder is restricted to Claude. Chat starts there too.
+export async function mountVaultPicker(slot, { model, effort }, { chat = false } = {}) {
+  const [selection] = await Promise.all([createStandaloneSelection({ agent: 'claude', model, effort }), ensureLaunchControls()]);
+  slot.innerHTML = `<orc-model-picker floating aria-label="${chat ? 'Model for this chat' : 'Model that builds the page'}"><div slot="foot" class="vault-picker-effort"><orc-effort-slider orc></orc-effort-slider></div></orc-model-picker>`;
   const picker = slot.firstElementChild, slider = picker.querySelector('orc-effort-slider');
   const draw = () => {
-    const state = { ...selection.snapshot(), hidden: ncAgents().filter(agent => agent !== 'claude') };
+    const state = selection.snapshot();
+    if (!chat) state.hidden = ncAgents().filter(agent => agent !== 'claude');
     slider.parentElement.hidden = !state.takesEffort && !state.fixedEffort;
     slider.selection = picker.selection = state;
     picker.setup = launchSetup(state);
@@ -69,7 +75,8 @@ async function mountPicker(slot, start) {
   });
   draw();
   return () => {
-    const { model, effort = '' } = selection.value;
+    const { agent, model, effort = '' } = selection.value;
+    if (chat) return { agent, model, effort };
     return { ...(model && { model }), ...(effort && { effort }) };
   };
 }
@@ -101,18 +108,30 @@ export function openCreate({ host, room, data, send, made }) {
   // What stands ahead in the sky: the vault, which is named there.
   const head = document.createElement('div');
   head.innerHTML = `<span class="pp-logo"></span><input class="vc-name" form="vault-new-form" id="vault-new-name" type="text" maxlength="${NAME_MAX}" autocomplete="off"
-    placeholder="Name your vault" aria-label="Name"><p>What you add below goes past while it is built.</p>`;
-  const [logo, name] = head.children;
+    placeholder="Name your vault" aria-label="Name"><p>${DRAWS}</p>`;
+  const [logo, name, line] = head.children;
 
   let form = null, repos = new Set(), links = [], template = null, picked = () => ({}), busy = false, asked = 0;
+  // The project this vault is about, as the server reads it from what is named
+  // and linked; the repo Orc added for it, until the user has a say in the
+  // repos; whether Orc may still add one; and the look for it under way.
+  let about = null, spotted = '', guessing = true, resting = 0, looking = null, lent = '';
 
   function drawName() {
-    const called = name.value.trim(), tile = size => (called ? vaultIcon({ name: called }, size) : tileHtml({ key: '', letters: '+', size, className: 'is-blank' }));
+    const called = name.value.trim(), tile = size => (about?.icon ? pictureHtml(about.icon, size) : called ? vaultIcon({ name: called }, size) : tileHtml({ key: '', letters: '+', size, className: 'is-blank' }));
     logo.innerHTML = tile(72);
     bar.querySelector('.vc-icon').innerHTML = tile(20);
     title.textContent = called || 'New vault';
+    line.textContent = about && !template?.readyPage ? `Its page will take its look from ${about.name}.` : DRAWS;
   }
-  name.addEventListener('input', drawName);
+  function rest() {
+    clearTimeout(resting);
+    resting = setTimeout(lend, REST_MS);
+  }
+  name.addEventListener('input', () => {
+    drawName();
+    rest();
+  });
 
   const chip = (kind, key, mark, label) => `<span class="vc-chip">${mark}<span>${esc(label)}</span>
     <button type="button" data-drop="${kind}" data-key="${esc(key)}" aria-label="Remove ${esc(label)}">${icon('close')}</button></span>`;
@@ -128,8 +147,10 @@ export function openCreate({ host, room, data, send, made }) {
       <button type="button" role="menuitem" data-add="link">${icon('link')}<span>A link…</span></button>
       <button type="button" role="menuitem" data-add="file">${icon('file')}<span>Files…</span></button>
       ${known.map(repo => row('repo', repo.path, repos.has(repo.path), projectIconHtml(repo.path, repo.name), repo.name)).join('')}`;
+    const words = (label, about) => `<span class="vc-template"><b>${esc(label)}</b><small>${esc(about)}</small></span>`;
     form.querySelector('.vc-templates').innerHTML = `<span slot="trigger">Start from a template</span>
-      ${templates.filter(each => each.id !== 'blank').map(each => `<button type="button" role="menuitemradio" aria-checked="${template?.id === each.id}" data-add="template" data-key="${esc(each.id)}"><span class="vc-template"><b>${esc(each.label)}</b><small>${esc(each.purpose)}</small></span></button>`).join('')}`;
+      ${removedPlugins().map(each => `<button type="button" role="menuitem" data-add="plugin" data-key="${esc(each.id)}">${words(each.name, each.description)}</button>`).join('')}
+      ${templates.filter(each => each.id !== 'blank').map(each => `<button type="button" role="menuitemradio" aria-checked="${template?.id === each.id}" data-add="template" data-key="${esc(each.id)}">${words(each.label, each.purpose)}</button>`).join('')}`;
   }
   const say = text => { form.querySelector('.pp-error').textContent = text; };
 
@@ -173,25 +194,26 @@ export function openCreate({ host, room, data, send, made }) {
     if (turn !== checking || !form) return;
     const settings = '<a href="#settings/account/cloudflare">Cloudflare settings</a>';
     const action = text => `<button type="button" class="cmp-btn cmp-btn-compact">${text}</button>`;
-    if (!ok) {
+    if (!ok && cloud.code === 'worker_in_use') {
+      info.textContent = cloud.error;
+    } else if (!ok) {
       info.innerHTML = action('Try again');
       say(cloud.error || 'Could not check Cloudflare. Try again.');
       info.querySelector('button').onclick = () => storage();
-    } else if (cloud.paused || (cloud.signedIn && !cloud.account)) {
-      info.innerHTML = `${cloud.paused ? 'Resume Cloudflare' : 'Choose an account'} in ${settings}.`;
-    } else if (cloud.signedIn && cloud.mismatch) {
-      info.innerHTML = `Choose the original vault account in ${settings}.`;
+    } else if (cloud.paused) {
+      info.innerHTML = `Resume Cloudflare in ${settings}.`;
     } else if (!cloud.worker && !cloud.permitted) {
-      info.innerHTML = `<span>Allow Orc to read and write D1 databases in Cloudflare.</span>${action(cloud.signedIn ? 'Allow D1 access' : 'Connect Cloudflare')}`;
+      info.innerHTML = `<span>Allow Orc to read and write D1 databases in Cloudflare.</span>${cloud.signedIn && cloud.notice ? settings : ''}${action(cloud.signedIn ? 'Allow D1 access' : 'Connect Cloudflare')}`;
       if (cloud.notice) say(cloud.notice);
       info.querySelector('button').onclick = async event => {
         const button = event.currentTarget;
         button.disabled = true;
+        say('');
         const reply = await send('/api/cloudflare', { action: 'connect-vaults' });
         if (turn !== checking) return;
         button.disabled = false;
         if (!reply.ok || !reply.data.signInUrl) return say(reply.data.error || 'Could not start sign-in.');
-        window.open(reply.data.signInUrl, '_blank', 'noopener');
+        if (!openSignIn(reply.data.signInUrl)) return;
         info.innerHTML = `<span>Finish in your browser, then return here.</span><a target="_blank" rel="noopener">Open sign-in</a>`;
         info.querySelector('a').href = reply.data.signInUrl;
         watchSignIn(async () => {
@@ -205,6 +227,21 @@ export function openCreate({ host, room, data, send, made }) {
           return false;
         }, () => turn === checking && info.isConnected);
       };
+    } else if (cloud.signedIn && !cloud.account && cloud.accountsChecked === false) {
+      info.textContent = 'Reading your Cloudflare account…';
+      watchSignIn(async () => {
+        const next = await send(CLOUD);
+        if (turn !== checking) return true;
+        if (!next.ok || next.data.account || next.data.accountsChecked !== false || next.data.notice || !next.data.signedIn) {
+          await storage();
+          return true;
+        }
+        return false;
+      }, () => turn === checking && info.isConnected);
+    } else if (cloud.signedIn && !cloud.account) {
+      info.innerHTML = `Choose an account in ${settings}.`;
+    } else if (cloud.signedIn && cloud.mismatch) {
+      info.innerHTML = `Choose the original vault account in ${settings}.`;
     } else if (!cloud.configured) {
       info.innerHTML = `<span>Create or join <b>orc-vaults</b> in ${esc(cloud.name || cloud.account)}. Anyone with D1 access can read it. Cloudflare charges may apply.</span>${action('Set up storage')}`;
       info.querySelector('button').onclick = () => storage(cloud.account);
@@ -215,20 +252,47 @@ export function openCreate({ host, room, data, send, made }) {
     }
   }
 
-  // The sky shows what the vault would know about.
-  async function lend() {
-    const turn = ++asked;
+  // Adds the repo of the project the vault names, in place of the last one added so.
+  function spot(path) {
+    if (path === spotted) return;
+    repos.delete(spotted);
+    spotted = path;
+    if (path) {
+      repos.add(path);
+      announce(`Added ${about.name}, the project this vault names.`);
+    }
+    drawChips();
+  }
+
+  // Finds the project the vault is about, and shows in the sky what it would know about.
+  const lend = () => (looking = look());
+  async function look() {
+    clearTimeout(resting);
+    resting = 0;
+    if (!form) return;
+    const turn = ++asked, chosen = [...repos].filter(path => path !== spotted);
+    const called = name.value.trim(), say = form.querySelector('#vault-new-prompt').value.trim();
+    let found = null;
+    if (chosen.length || (guessing && (called || say))) {
+      const reply = await send('/api/vaults/.references', { repos: chosen, name: called, say });
+      if (turn !== asked || !form) return;
+      found = reply.ok ? reply.data : null;
+    }
+    about = found?.project || null;
+    spot(chosen.length ? '' : about?.path || '');
+    drawName();
     const words = [...links.map(link => ({ kind: 'Link', text: linkName(link) })),
       ...[...repos].map(path => ({ kind: 'Repo', text: (data()?.repos || []).find(repo => repo.path === path)?.name || path }))];
-    room.lend({ pictures: [], words });
-    if (!repos.size) return;
-    const { ok, data: found } = await send('/api/vaults/.references', { repos: [...repos] });
-    if (!ok || turn !== asked) return;
-    room.lend({ pictures: found.pictures.map(({ id }) => `/api/vaults/.references/${id}`), words: [...words, ...found.words] });
+    const next = { pictures: (found?.pictures || []).map(({ id }) => `/api/vaults/.references/${id}`), words: [...words, ...(found?.words || [])] };
+    // Typing on changes nothing that goes past, so the sky is left alone.
+    if (JSON.stringify(next) === lent) return;
+    lent = JSON.stringify(next);
+    room.lend(next);
   }
 
   function newForm() {
     [repos, links, template, busy] = [new Set(), [], null, false];
+    [about, spotted, guessing] = [null, '', true];
     name.value = '';
     name.disabled = false;
     form = document.createElement('form');
@@ -251,12 +315,15 @@ export function openCreate({ host, room, data, send, made }) {
     const typed = link.firstElementChild;
     picked = () => ({});
     const wanted = form;
-    mountPicker(form.querySelector('.pp-model'), data()?.defaults || {}).then(read => { if (form === wanted) picked = read; }, () => {});
+    mountVaultPicker(form.querySelector('.pp-model'), data()?.defaults || {}).then(read => { if (form === wanted) picked = read; }, () => {});
 
     box.addEventListener('input', () => {
       box.style.height = 'auto';
       box.style.height = `${box.scrollHeight + 2}px`;
+      rest();
     });
+    // From here on the repos are the user's: what Orc added stays or goes as they say.
+    const ownRepos = () => { [spotted, guessing] = ['', false]; };
     const change = () => {
       say('');
       drawChips();
@@ -293,8 +360,10 @@ export function openCreate({ host, room, data, send, made }) {
       } else if (add === 'file') files.click();
       else if (add === 'repo') {
         if (!repos.delete(key)) repos.add(key);
+        ownRepos();
         change();
-      } else if (add === 'template') {
+      } else if (add === 'plugin') bringBack(key);
+      else if (add === 'template') {
         const was = template;
         template = data().templates.find(each => each.id === key);
         if (!name.value.trim() || name.value === was?.name) name.value = template.name;
@@ -302,8 +371,10 @@ export function openCreate({ host, room, data, send, made }) {
         drawName();
         change();
       } else if (drop) {
-        if (drop === 'repo') repos.delete(key);
-        else if (drop === 'link') links = links.filter(each => each !== key);
+        if (drop === 'repo') {
+          repos.delete(key);
+          ownRepos();
+        } else if (drop === 'link') links = links.filter(each => each !== key);
         else {
           if (box.value === template.starter) box.value = '';
           template = null;
@@ -320,25 +391,43 @@ export function openCreate({ host, room, data, send, made }) {
     drawName();
   }
 
+  // A plugin has its page already, so it opens, and what was typed here waits.
+  async function bringBack(id) {
+    if (busy) return;
+    busy = true;
+    say('');
+    try {
+      location.hash = await switchVaultPlugin(id, true) || 'vaults';
+    } catch (error) {
+      say(error.message);
+    }
+    busy = false;
+  }
+
   async function create(box) {
     if (busy) return;
     const row = form.querySelector('.vc-storage'), choice = row.querySelector('orc-segmented')?.value || 'local';
     if (choice !== 'local' && !destination) return;
-    const called = name.value.trim(), prompt = box.value.trim();
+    const called = name.value.trim(), said = box.value.trim();
     const attachments = window.orcTextareaAttachments?.(box) || [];
     const stop = (text, focus) => {
       say(text);
       focus.focus();
     };
     if (!called) return stop('Name the vault first.', name);
-    if (attachments.length && !prompt) return stop('Say what to do with the files you added.', box);
+    if (attachments.length && !said) return stop('Say what to do with the files you added.', box);
     if (window.orcTextareaUploading?.(box)) return stop('Wait for the files to finish adding.', box);
     const go = form.querySelector('.pp-go'), account = form.querySelector('.vc-account')?.value;
     busy = go.disabled = row.inert = true;
     say('');
+    if (resting) lend();
+    await looking;
+    // A vault about a project starts out looking like it, with nothing said.
+    const prompt = said || (about && !template ? 'Make the first page of this vault.' : '');
     const { ok, data: reply } = await send('/api/vaults', { name: called, template: template?.id || 'blank', ...picked(), ...(account && { account }),
       storage: choice, ...(choice !== 'local' && { destination }),
       repos: [...repos], links, ...(prompt && { prompt }), ...(attachments.length && { attachments }) });
+    if (ok && reply.vault?.slug) await wear(reply);
     busy = go.disabled = row.inert = false;
     if (!ok || !reply.vault?.slug) return stop(reply.error || 'Could not create the vault. Try again.', box);
     // The build reads the files where Orc staged them, so they stay there.
@@ -347,6 +436,15 @@ export function openCreate({ host, room, data, send, made }) {
     form = null;
     announce(reply.buildError ? `Created ${called}. ${reply.buildError}` : prompt ? `Created ${called}. Building its page.` : `Created ${called}.`);
     return made(reply);
+  }
+
+  // A vault about a project wears its icon, and its folder takes the icon's colour.
+  // One that cannot be read or saved leaves it the icon its name picks.
+  async function wear(made) {
+    if (!about?.icon || !made.work) return;
+    const look = await logoFrom(about.icon).catch(() => null);
+    const { ok, data: now } = look ? await send(`/api/campaigns/${made.work.id}/choose`, look) : {};
+    if (ok) Object.assign(made.work, { logo: now.project.logo, hue: now.project.hue });
   }
 
   return {
@@ -363,6 +461,7 @@ export function openCreate({ host, room, data, send, made }) {
         if (cloud) group.value = 'cloudflare';
         if (group.value !== 'local') storage();
       }
+      lent = '';
       lend();
       name.focus({ preventScroll: true });
     },
@@ -373,6 +472,12 @@ export function openCreate({ host, room, data, send, made }) {
       if (!busy && form.querySelector('.vc-storage orc-segmented')?.value === 'connect' && !destination) storage();
       if (!form.querySelector('orc-menu[open]')) drawChips();
     },
-    hide() { checking += 1; page.remove(); },
+    hide() {
+      checking += 1;
+      asked += 1;
+      clearTimeout(resting);
+      resting = 0;
+      page.remove();
+    },
   };
 }

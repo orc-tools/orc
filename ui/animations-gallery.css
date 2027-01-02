@@ -48,6 +48,9 @@
     radial-gradient(ellipse at 50% 54%, color-mix(in srgb, var(--green) 16%, transparent) 0%, transparent 56%),
     var(--panel);
 }
+.gallery-sulk-stage { display: grid; place-items: center; padding-top: 12px; box-sizing: border-box; }
+/* Like the bonus reset, an explicit Play works even with automatic motion off. */
+#gallery-usage .usage-sulk img.is-playing { animation-name: usage-sulk; animation-duration: 3.9s !important; }
 /* The export menu: an <orc-menu> whose trigger is the corner icon button. */
 .gallery-scene-dl {
   position: absolute; top: 10px; right: 10px; z-index: 2;

@@ -23,7 +23,6 @@ import sqlite3
 import struct
 import subprocess
 import sys
-import tempfile
 import termios
 import threading
 import time
@@ -39,7 +38,7 @@ import skill_commands
 from harness_compat import (COMMAND_SECONDS, DAEMON_PID, SANDBOX_PREFIX, SHORT_HOME_PREFIX,
                             TOOL_OUTPUT, TURN_SECONDS, ModelServer, base_env, flag_failures,
                             item_failures, must_start, read_items, real_binary, run_turn, sandbox,
-                            server_errors, turn_failure)
+                            scratch, server_errors, turn_failure)
 
 LABEL = "Codex"
 PACKAGE = "@openai/codex"
@@ -80,7 +79,9 @@ FIXTURE_SETTINGS = ('model_provider="fixture"', 'model="fixture"', 'model_provid
                     'model_providers.fixture.base_url="%s/v1"', 'model_providers.fixture.wire_api="responses"',
                     "model_providers.fixture.request_max_retries=0",
                     "model_providers.fixture.stream_max_retries=0",
-                    "check_for_update_on_startup=false", "analytics.enabled=false")
+                    "check_for_update_on_startup=false", "analytics.enabled=false",
+                    # Each start would fetch openai/plugins from GitHub.
+                    "features.plugins=false")
 
 
 def codex_flags(server):
@@ -235,7 +236,7 @@ def session(binary):
         root = stack.enter_context(sandbox(SANDBOX_PREFIX % "codex"))
         # macOS caps a Unix socket path at 104 bytes, which a TMPDIR home passes.
         short = "/tmp" if os.path.isdir("/tmp") else None
-        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=SHORT_HOME_PREFIX, dir=short))).resolve()
+        home = Path(stack.enter_context(scratch(SHORT_HOME_PREFIX, short))).resolve()
         server = stack.enter_context(ModelServer())
         s = Session(binary, root, home, server)
         stack.callback(s.close)

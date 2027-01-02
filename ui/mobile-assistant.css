@@ -12,8 +12,18 @@
   .nc-startbar:has(> .nc-assistant[data-voice-only]:not([hidden])) { flex: 1; }
   .nc-assistant[data-voice-only] {
     --orb-size: clamp(100px, 30dvh, 212px);
-    flex: 1; grid-template-rows: 1fr auto minmax(min(14dvh, 80px), auto) 1fr auto; gap: clamp(4px, 5dvh - 18px, 24px);
-    padding-block: clamp(0px, 20dvh - 110px, 76px) max(3dvh, var(--orc-safe-bottom, 0px));
+    flex: 1; grid-template-rows: minmax(var(--nc-heading-nudge, 0px), 1fr) auto minmax(min(14dvh, 80px), auto) 1fr auto; gap: clamp(4px, 5dvh - 18px, 24px);
+    padding-block: 0 max(3dvh, var(--orc-safe-bottom, 0px));
+  }
+  /* Rest the heading nearer Gary than the top bar on a tall phone. The
+     -40px is the overlap .nc-destination always has. The nudge overlaps
+     Gary's empty top row, which is never shorter, so the heading cannot
+     reach him and taps there still land on it. */
+  .nc-startbar:has(> .nc-assistant[data-voice-only]:not([hidden]) > .nc-first-view[hidden]) {
+    --nc-heading-nudge: clamp(0px, 14dvh - 94px, 28px);
+    & > .nc-destination { margin-top: calc(clamp(0px, 20dvh - 110px, 76px) + var(--nc-heading-nudge) - 40px); }
+    & > .nc-assistant { margin-top: calc(-1 * var(--nc-heading-nudge)); pointer-events: none; }
+    & > .nc-assistant > * { pointer-events: auto; }
   }
   .nc-assistant[data-voice-only] .nc-orb { grid-row: 2; }
   .nc-assistant[data-voice-only] .nc-voice-caption { grid-row: 3; align-self: start; }

@@ -9,7 +9,6 @@ exit 2 is a usage or git error. Rules live in tests/selection.json; see
 docs/test-selection.md.
 """
 import argparse
-from collections import Counter
 import functools
 import json
 import os
@@ -23,7 +22,6 @@ EXIT_USAGE = 2
 EXIT_FULL_SUITE = 3
 
 SELECTION_FILE = 'tests/selection.json'
-PUBLIC_FILES = 'distribution/public-files.txt'
 TEST_GLOBS = {
     'python': ['tests/test_*.py'],
     'javascript': ['tests/test-*.js', 'tests/test-*.mjs'],
@@ -38,6 +36,8 @@ NAME_CHAR = r'A-Za-z0-9_\-'
 # `join('ui', 'serve.py')`; all three should count as naming it.
 PATH_SEP = r"""(?:/|["']\s*[/,+]\s*["'])"""
 WORD = re.compile(r'[A-Za-z0-9_]+')
+# A spec file stays on one worker unless it opts in to sharing its tests out.
+PARALLEL_SPEC = re.compile(r"""mode:\s*['"]parallel['"]""")
 # From about this many changed paths, listing every test's words first is quicker.
 MANY_PATHS = 20
 
@@ -126,33 +126,6 @@ def changed_from_git(root, base_ref):
     changed.update(git_paths(root, 'diff', '--name-only', '--no-renames', 'HEAD'))
     changed.update(git_paths(root, 'ls-files', '--others', '--exclude-standard'))
     return merge_base, changed
-
-
-def only_bundle_hashes(root, base, changed):
-    """A rebuild swaps hashes, never the names or number of shipped bundles."""
-    inventory = root / PUBLIC_FILES
-    if inventory.is_symlink() or not inventory.is_file():
-        return False
-    try:
-        before = git(root, 'show', f'{base}:{PUBLIC_FILES}')
-        after = inventory.read_bytes().decode()
-    except (UsageError, OSError, UnicodeError):
-        return False
-    old, new = set(before.splitlines()), set(after.splitlines())
-    # ui/build.mjs writes a sorted, unique list. Don't normalize other edits away.
-    if before != '\n'.join(sorted(old)) + '\n' or after != '\n'.join(sorted(new)) + '\n':
-        return False
-    swaps = old ^ new
-    if not swaps or not swaps <= changed:
-        return False
-    balance = Counter()
-    for path in swaps:
-        bundle = re.fullmatch(r'ui/dist/([a-z0-9-]+)-[A-Z0-9]{8}\.(js|css)', path)
-        file = root / path
-        if not bundle or file.is_symlink() or file.is_file() != (path in new):
-            return False
-        balance[bundle.groups()] += 1 if path in new else -1
-    return not any(balance.values())
 
 
 def normalize(root, raw):
@@ -514,18 +487,20 @@ def shortlist(ranked, specs, estimate, budget):
     return ([part for part in parts if part], out) if out else None
 
 
-def print_shortlist(args, tests, by_path):
+def print_shortlist(args, root, tests, by_path):
     specs = {}
     for line in sys.stdin:
         seconds, _, path = line.strip().partition(' ')
         if path:
             specs[path] = float(seconds)
 
+    split = {spec for spec in specs if (root / spec).is_file() and PARALLEL_SPEC.search((root / spec).read_text())}
+
     # The same estimate as bin/test-parts.awk gives a part's browser specs.
     def estimate(part):
-        times = [specs[spec] for spec in part]
-        longest = max(times, default=0)
-        return (args.startup + longest + (sum(times) - longest) / args.workers) * args.scale if times else 0
+        total = sum(specs[spec] for spec in part)
+        longest = max((specs[spec] for spec in part if spec not in split), default=0)
+        return (args.startup + longest + (total - longest) / args.workers) * args.scale if part else 0
 
     chosen = shortlist(rank_specs(specs, tests, by_path), specs, estimate, args.budget)
     if chosen is None:
@@ -583,9 +558,6 @@ def main(argv):
             changed = {normalize(root, p) for p in args.paths}
         else:
             base, changed = changed_from_git(root, args.base)
-            if PUBLIC_FILES in changed and only_bundle_hashes(root, base, changed):
-                # Only skip the reference scan for this path, not other triggers.
-                config.setdefault('ruleOnly', []).append(PUBLIC_FILES)
     except UsageError as error:
         print(f'orc-test-select: {error}', file=sys.stderr)
         return EXIT_USAGE
@@ -593,7 +565,7 @@ def main(argv):
     changed = sorted(p for p in changed if p)
     fallback_reasons, tests, by_path = select(root, config, changed, args.browser or args.shortlist)
     if args.shortlist:
-        print_shortlist(args, tests, by_path)
+        print_shortlist(args, root, tests, by_path)
         return EXIT_SELECTED
     fallback = bool(fallback_reasons)
 

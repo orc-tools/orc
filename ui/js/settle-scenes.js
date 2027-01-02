@@ -10,7 +10,7 @@ import { claimScene, playingScene, releaseScene, restoreScroll, staticClone, sti
 // the blur the same way. The banners at the top of the page that are about Orc
 // itself, not the run, stay where they are while the page goes and comes.
 const skipSettleScene = () => document.hidden || systemReducedMotion();
-const STILL = '#conn, #ui-stale, #release-update, #restore-sessions';
+const STILL = '#conn, #restore-sessions';
 const LIFT_MS = 130;
 const LIFT_SCALE = .985;
 const VANISH_MS = 380;

@@ -13,6 +13,8 @@
 }
 #sidebar-more::part(trigger) { display: flex; align-items: center; justify-content: center; }
 .footer-picture image { clip-path: inset(0 round 5.5px); }
+/* Holds the update badge, whose own styles load with rail-about.css. */
+.rail-brand-face { position: relative; display: flex; flex: none; }
 #sidebar-footer .footer-caption { font-size: 11px; font-weight: 500; line-height: 12px; letter-spacing: 0.01em; white-space: nowrap; }
 :root:not([data-nav-position="left"]:not([data-focus-mode]))[data-sidebar-collapsed] #sidebar-footer .footer-caption { display: none; }
 :root:not([data-nav-position="left"]:not([data-focus-mode]))[data-sidebar-collapsed] #sidebar-footer > orc-icon-button::part(button) { inline-size: 1.875rem; min-block-size: 0; block-size: 1.875rem; padding: 0; }
@@ -33,6 +35,8 @@
 #sidebar-more { --orc-menu-min-width: 172px; }
 #sidebar-more[hidden] { display: none; }
 #sidebar-more svg { flex: none; color: var(--muted-strong); }
+/* A picture is 4px wider than a drawn icon. This keeps its name in line with the others. */
+#sidebar-more .footer-picture { margin-inline: -2px; }
 
 @media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   @media (pointer: coarse) {
@@ -149,8 +153,7 @@
   :root[data-nav-position="left"]:not([data-focus-mode]) .rail-brand-word {
     font-size: 14px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; color: var(--heading); white-space: nowrap;
   }
-  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) .rail-brand-word,
-  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) .rail-count {
+  :root[data-nav-position="left"][data-nav-labels="off"]:not([data-nav-motion]):not([data-focus-mode]) :is(.rail-brand-word, .rail-count) {
     display: none;
   }
 

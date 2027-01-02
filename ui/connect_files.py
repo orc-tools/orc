@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -76,6 +77,7 @@ class NamespaceClient:
 
     def __init__(self, account, key: bytes, plugin_id: str):
         self.account = account
+        self.unreadable = 0
         self.key = orc_crypto.validate_key(key)
         self.plugin_id = plugin_id
         self.ns = orc_crypto.opaque_namespace(plugin_id, self.key)
@@ -184,8 +186,6 @@ class NamespaceClient:
             return base64.b64decode(data)
         if kind == "utf8":
             return data.encode("utf-8")
-        if kind == "json":
-            return json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
         return None
 
 
@@ -197,8 +197,10 @@ def sync_json_doc(
     write_local,
     merge_fn,
     state: dict,
+    read_errors=(OSError, ValueError),
 ) -> bool:
     """Sync one encrypted JSON document with compare-and-set and 3-way merge.
+    Return None from read_local only for missing data. Raise on a failed read.
     Returns True if local data changed.
     """
     changed_local = False
@@ -206,7 +208,11 @@ def sync_json_doc(
         remote = client.get_json(rel_path)
         rev = remote["revision"]
         remote_data = remote["data"]
-        local_data = read_local()
+        try:
+            local_data = read_local()
+        except read_errors:
+            client.unreadable += 1
+            return changed_local
         known = rev >= int(state.get("revision") or 0) and "base" in state and rev > 0
         base_data = state.get("base") if known else None
 
@@ -264,6 +270,122 @@ def sync_json_doc(
     return changed_local
 
 
+class SyncTrash:
+    """Keep each item's files together for one pass, still encrypted on disk."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.folders = {}
+
+    def move_item(self, rel):
+        """Move local extras into the same backup, keeping the manifest until last."""
+        folder = (self.root / rel).parent
+        for child in list(folder.iterdir()):
+            if child.name != Path(rel).name:
+                self.move(child.relative_to(self.root).as_posix())
+        self.move(rel)
+
+    def move(self, rel, *, owner=None):
+        source = self.root / rel
+        item, _, path = rel.partition("/")
+        suffix = ""
+        if owner:
+            suffix, item, path = item, owner, source.name
+        trash = self.root / ".trash"
+        if item not in self.folders:
+            if trash.is_symlink():
+                raise OSError("The trash folder is a symbolic link.")
+            trash.mkdir(mode=0o700, exist_ok=True)
+            self.folders[item] = Path(tempfile.mkdtemp(prefix=item + "-", dir=trash))
+        folder = self.folders[item]
+        if suffix:
+            folder = folder.with_name(folder.name + suffix)
+        target = folder / (path or item)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # A project's remaining diagrams can join files moved earlier.
+        if target.is_dir() and not source.is_symlink() and source.is_dir():
+            for child in list(source.iterdir()):
+                self.move(f"{rel}/{child.name}")
+            if not _missing(source):
+                source.rmdir()
+            return
+        source.rename(target)
+        folder = source.parent
+        while folder != self.root:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+            folder = folder.parent
+
+
+def _missing(path):
+    """Only a definite absence counts. Path.exists also hides access errors."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+_STORE_ID = ".orc-sync-id"
+
+
+def _store_id(folder):
+    path = folder / _STORE_ID
+    if folder.is_symlink() or path.is_symlink():
+        raise OSError("Cannot identify a symlinked store.")
+    try:
+        raw = path.read_bytes()
+        if len(raw) == 32 and all(c in b"0123456789abcdef" for c in raw):
+            return raw.decode("ascii")
+    except FileNotFoundError:
+        pass
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identity = secrets.token_hex(16)
+    fd, temp = tempfile.mkstemp(dir=folder, prefix=_STORE_ID)
+    try:
+        with os.fdopen(fd, "wb") as tmp:
+            tmp.write(identity.encode("ascii"))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+    return identity
+
+
+def _check_stores(root, nested, state, paths):
+    # Keep opaque ids and revisions so we can still match remote tombstones.
+    ids = state.setdefault("storeIds", {})
+    for prefix in ("", *nested):
+        folder = root / prefix
+        under = [rel for rel in paths if not prefix or rel.startswith(prefix + "/")]
+        if not under:
+            continue
+        tracked = [state["files"][rel] for rel in under if state["files"].get(rel, {}).get("sha")]
+        if tracked and _missing(folder) and (not prefix or prefix not in ids):
+            # Save the reset before recreating an absent legacy store. If
+            # interrupted, its old state must not adopt a newly made empty one.
+            for info in tracked:
+                info["sha"] = None
+            raise OSError("Store missing. Retry after saving its reset.")
+        identity = _store_id(folder)
+        if ids.get(prefix, identity) != identity:
+            for info in tracked:
+                info["sha"] = None
+        ids[prefix] = identity
+
+
+def _absent(root, rel):
+    # lstat also finds a case-only rename on macOS. Check the actual spelling.
+    path = root / rel
+    try:
+        return path.name not in os.listdir(path.parent)
+    except FileNotFoundError:
+        return True
+
+
 def sync_file_tree(
     client: NamespaceClient,
     *,
@@ -273,12 +395,19 @@ def sync_file_tree(
     delete_local,
     state: dict,
     base_dir: Path | None = None,
+    local_root=None,
+    nested=(),
+    marker=None,
+    dependent_owner=None,
     merge_json=None,
     skip=None,
 ) -> bool:
     """Sync a tree of small files (Markdown, JSON, small images) via Connect.
 
     ``list_local()`` returns a sorted list of relative POSIX paths.
+    ``dependent_owner(rel)`` identifies settings that follow an item's manifest
+    but cannot keep the item alive.
+    A listed file must be readable. Writes and deletes can return False to defer.
     Returns True if any local file was created, updated, or deleted.
     """
     files_state: dict = state.setdefault("files", {})
@@ -296,8 +425,42 @@ def sync_file_tree(
         if rel:
             remote_by_rel[rel] = entry
 
-    local_paths = set(list_local())
-    all_paths = sorted(local_paths | set(remote_by_rel.keys()) | set(files_state.keys()))
+    root = Path(local_root) if local_root is not None else None
+    tracked_count = sum(info.get("sha") is not None for info in files_state.values())
+    try:
+        local_paths = set(list_local())
+        # Deleted rows have no body. A local copy can recover one even if
+        # its sync state disappeared along with the store.
+        for rel in local_paths - files_state.keys():
+            row = remote_by_opaque.get(client.opaque(rel))
+            if row and row["deleted"]:
+                remote_by_rel[rel] = row
+        paths = local_paths | remote_by_rel.keys() | files_state.keys()
+        paths = {rel for rel in paths if not Path(rel).name.startswith(_STORE_ID)}
+        if root is not None:
+            _check_stores(root, nested, state, paths)
+    except OSError:
+        client.unreadable += max(1, tracked_count)
+        return False
+
+    dependents = {rel: owner for rel in paths if dependent_owner and (owner := dependent_owner(rel))}
+    # Resolve content edits first, then manifests, then dependent settings.
+    def order(rel):
+        return (rel in dependents, bool(marker and rel.endswith("/" + marker)),
+                not remote_by_rel.get(rel, {}).get("deleted"), rel)
+
+    live = {rel.partition("/")[0] for rel, row in remote_by_rel.items()
+            if marker and rel not in dependents and not row["deleted"] and not rel.endswith("/" + marker)}
+    deferred = set()
+    deleted_here = set()
+
+    def check_store(rel):
+        if root is None:
+            return
+        prefix = rel.partition("/")[0]
+        prefix = prefix if prefix in nested else ""
+        if (root / prefix / _STORE_ID).read_bytes() != state["storeIds"][prefix].encode("ascii"):
+            raise OSError("Store changed during sync.")
 
     def _base_file(rel: str) -> Path | None:
         if base_dir is None:
@@ -324,24 +487,89 @@ def sync_file_tree(
             return
         orc_crypto.write_maybe_encrypted_bytes(bf, data, f"sync-base:{client.plugin_id}:{rel}", client.key)
 
-    for rel in all_paths:
+    for rel in sorted(paths, key=order):
         # A local-only file is outside the sync, not a local deletion. Leave
         # even a same-named remote file and its tracked revision untouched.
         if skip and skip(rel):
             continue
-        local_bytes = read_local(rel) if rel in local_paths else None
+        remote_entry = remote_by_rel.get(rel)
+        # A namespace can also contain sync_json_doc documents. Even if an
+        # older client tracked one here, its absence on disk isn't a deletion.
+        if remote_entry and remote_entry.get('kind') == 'json':
+            files_state.pop(rel, None)
+            continue
+        item = dependents.get(rel) or rel.partition("/")[0]
+        manifest = f"{item}/{marker}" if marker and not item.startswith(".") else None
+        if rel in dependents and item in deferred:
+            continue
+        tracked = files_state.get(rel) or {}
+        try:
+            local_bytes = None
+            unreadable = False
+            if rel in local_paths:
+                local_bytes = read_local(rel)
+                unreadable = local_bytes is None
+            elif root is not None:
+                present = not _absent(root, rel)
+                # A manifest moved by an earlier pass can hide leftover
+                # tracked files from the plugin's normal item listing.
+                if manifest and manifest in files_state and files_state[manifest].get("sha") is None:
+                    if present:
+                        local_bytes = read_local(rel)
+                        unreadable = local_bytes is None
+                else:
+                    unreadable = present or bool(manifest and tracked.get("sha")
+                                                and not _missing(root / item) and _missing(root / manifest))
+        except (OSError, ValueError):
+            unreadable = True
+        if unreadable:
+            client.unreadable += 1
+            deferred.add(item)
+            continue
         if local_bytes is not None and len(local_bytes) > MAX_RAW_FILE_BYTES:
             continue
-        remote_entry = remote_by_rel.get(rel)
         remote_rev = remote_entry["revision"] if remote_entry else 0
         remote_deleted = bool(remote_entry and remote_entry["deleted"])
         remote_bytes = client.decode_bytes(remote_entry) if remote_entry else None
 
-        tracked = files_state.get(rel) or {}
         tracked_rev = int(tracked.get("revision") or 0)
         tracked_sha = tracked.get("sha")
         local_sha = _sha256(local_bytes) if local_bytes is not None else None
         remote_sha = _sha256(remote_bytes) if remote_bytes is not None else None
+
+        if rel in dependents:
+            # Absence alone can mean an interrupted pull. Retire settings only
+            # after an explicit deletion and if no content restored the item.
+            if not files_state.get(manifest, {}).get("sha"):
+                tombstone = remote_by_opaque.get(client.opaque(manifest), {}).get("deleted")
+                if item not in deleted_here and (not tombstone or item in live):
+                    continue
+                try:
+                    check_store(manifest)
+                    check_store(rel)
+                    if root is not None and not _missing(root / item):
+                        continue
+                    if local_bytes is not None:
+                        if delete_local(rel) is False:
+                            continue
+                        changed_local = True
+                except OSError:
+                    client.unreadable += 1
+                    continue
+                if remote_bytes is not None:
+                    remote_rev = client.delete_path(rel, remote_rev)
+                files_state[rel] = {"opaque": client.opaque(rel), "revision": remote_rev, "sha": None}
+                _write_base(rel, None)
+                continue
+        elif manifest and rel != manifest and manifest in files_state:
+            # An edit beats deletion of the item in either direction. Forget
+            # the manifest baseline so it will follow the edit, even on retry.
+            edited_here = (local_sha is not None and local_sha != tracked_sha
+                           and (tracked_sha is not None or local_sha != remote_sha))
+            incoming = local_sha is None and remote_sha is not None and (not tracked_sha or tracked_rev != remote_rev)
+            if ((edited_here and remote_by_rel.get(manifest, {}).get("deleted"))
+                    or (incoming and manifest not in local_paths)):
+                files_state[manifest]["sha"] = None
 
         # Case 1: Both absent / deleted.
         if local_bytes is None and remote_bytes is None:
@@ -352,23 +580,32 @@ def sync_file_tree(
 
         # Case 2: Identical content.
         if local_sha is not None and local_sha == remote_sha:
+            if tracked_sha == local_sha and tracked_rev == remote_rev:
+                continue
             files_state[rel] = {"opaque": client.opaque(rel), "revision": remote_rev, "sha": local_sha}
             _write_base(rel, local_bytes)
             continue
 
         # Case 3: Remote exists, local missing.
         if local_bytes is None and remote_bytes is not None:
+            if rel == manifest and tracked_sha and item in deferred:
+                continue
             if tracked_sha is not None and tracked_rev == remote_rev:
                 # Deleted locally since last sync, untouched remotely -> propagate deletion.
                 try:
+                    check_store(rel)
                     new_rev = client.delete_path(rel, remote_rev)
+                    if rel == manifest:
+                        deleted_here.add(item)
                     files_state[rel] = {"opaque": client.opaque(rel), "revision": new_rev, "sha": None}
                     _write_base(rel, None)
                 except Exception:
-                    pass
+                    deferred.add(item)
             else:
                 # New remote file or updated remotely after local deletion -> pull.
-                write_local(rel, remote_bytes)
+                if write_local(rel, remote_bytes) is False:
+                    deferred.add(item)
+                    continue
                 files_state[rel] = {"opaque": client.opaque(rel), "revision": remote_rev, "sha": remote_sha}
                 _write_base(rel, remote_bytes)
                 changed_local = True
@@ -378,7 +615,16 @@ def sync_file_tree(
         if local_bytes is not None and remote_bytes is None:
             if remote_deleted and tracked_sha is not None and local_sha == tracked_sha:
                 # Deleted remotely and untouched locally -> delete locally.
-                delete_local(rel)
+                if rel == manifest and (item in deferred or item in live):
+                    continue
+                try:
+                    removed = delete_local(rel)
+                except OSError:
+                    client.unreadable += 1
+                    removed = False
+                if removed is False:
+                    deferred.add(item)
+                    continue
                 files_state[rel] = {"opaque": client.opaque(rel), "revision": remote_rev, "sha": None}
                 _write_base(rel, None)
                 changed_local = True
@@ -396,7 +642,9 @@ def sync_file_tree(
         assert local_bytes is not None and remote_bytes is not None
         if tracked_sha is not None and local_sha == tracked_sha:
             # Only remote changed -> pull.
-            write_local(rel, remote_bytes)
+            if write_local(rel, remote_bytes) is False:
+                deferred.add(item)
+                continue
             files_state[rel] = {"opaque": client.opaque(rel), "revision": remote_rev, "sha": remote_sha}
             _write_base(rel, remote_bytes)
             changed_local = True
@@ -410,7 +658,7 @@ def sync_file_tree(
                 pass
         else:
             # Both changed -> merge!
-            base_bytes = _read_base(rel)
+            base_bytes = _read_base(rel) if tracked_sha else None
             if rel.lower().endswith(MERGED_EXTS):
                 merged = merge_text_3way(base_bytes, local_bytes, remote_bytes)
             elif rel.lower().endswith(".json") and callable(merge_json):
@@ -430,7 +678,9 @@ def sync_file_tree(
                 merged = remote_bytes
             merged_sha = _sha256(merged)
             if merged_sha != local_sha:
-                write_local(rel, merged)
+                if write_local(rel, merged) is False:
+                    deferred.add(item)
+                    continue
                 changed_local = True
             if merged_sha != remote_sha:
                 try:
@@ -536,7 +786,12 @@ class PluginFileSync:
                 changed = bool(adapter.sync(client, state, base_dir))
                 self._save_state(plugin_id, state)
                 with self.lock:
-                    self.last_error.pop(plugin_id, None)
+                    count = client.unreadable
+                    if count:
+                        what = "1 file and left it" if count == 1 else f"{count} files and left them"
+                        self.last_error[plugin_id] = f"This computer could not read {what} alone."
+                    else:
+                        self.last_error.pop(plugin_id, None)
                     self.last_sync = _now_iso()
                     self.unsupported = False
                 return changed

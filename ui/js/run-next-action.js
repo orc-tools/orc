@@ -1,5 +1,5 @@
 // What a run that waits on you asks for, in a sentence, with the button and the
-// page that answer it. Waiting on you (ready-page.js) and the runs a
+// page that answer it. Waiting on you (waiting-runs.js) and the runs a
 // conversation opened (opened-runs.js) both say it from here.
 import { questionsPending } from './answer-mode-state.js';
 import { CHAT_KEY, CLARIFICATION_PAGE } from './core.js';

@@ -1,16 +1,17 @@
 // Figma in a run's Chat and Pull request panel.
 //
 // Beside Chat and QA: the Design tab, which loads design-tab.js when it is
-// opened and carries the number of open comments. Above the chat box, only
-// while Figma has signed the run's agent out: one line that connects its login,
-// because the run is waiting. Under Checks: a Figma check's
+// opened, over the whole window, and carries the number of open comments. Above
+// the chat box, only while Figma has signed the run's agent out: one line that
+// connects its login, because the run is waiting. Under Checks: a Figma check's
 // differences, the frame beside the built page, and each comment's answer.
 // Orc reads none of it from Figma: the agent keeps it with `orc-figma`, and
 // /api/figma/runs/<id> (backend.py) reads the run's files.
 import { fileUrl } from './core.js';
 import { extendChatBanners } from './chat.js';
-import { loadStyle } from './lazy-css.js';
+import { loadStyle, loadStyles } from './lazy-css.js';
 import { mainTabsChanged, registerMainTab } from './plugin-main-tabs.js';
+import './design-window.js';
 import { signInWords } from './figma-sign-in.js';
 import { ANSWERS, askRun, componentHint, postFigma, safe } from './figma-actions.js';
 
@@ -151,7 +152,7 @@ export function startFigma() {
       return commentsBadge(cache.get(run.id).data);
     },
     async mount(context) {
-      const [{ mountDesignTab }] = await Promise.all([import('./design-tab.js'), loadStyle('/design-tab.css')]);
+      const [{ mountDesignTab }] = await Promise.all([import('./design-tab.js'), loadStyles(['/qa-window.css', '/design-tab.css'])]);
       return context.signal.aborted ? null : mountDesignTab(context);
     },
   });

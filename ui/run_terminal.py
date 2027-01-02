@@ -1,16 +1,13 @@
 """Local PTY shells for the run terminal, independent of agent turns."""
 from __future__ import annotations
 
-import base64
 import functools
-import hashlib
 import json
 import os
 import re
 import select
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import termios
@@ -23,7 +20,6 @@ import atexit
 
 import shell_host
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 1 << 20
 WRITE_TIMEOUT = 5
 
@@ -239,11 +235,6 @@ def shell_owners():
                        if isinstance(index, int) and shell.proc.poll() is None})
 
 
-def accept_key(key: str) -> str:
-    digest = hashlib.sha1((key + WS_GUID).encode()).digest()
-    return base64.b64encode(digest).decode()
-
-
 def clamp_size(value: Any, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
@@ -252,26 +243,19 @@ def clamp_size(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, number))
 
 
-def unmask(payload: bytes, mask: bytes) -> bytes:
-    """XOR a client frame with its 4-byte mask as two big integers: a pasted
-    block would otherwise cost one Python operation per byte."""
-    if not payload:
-        return payload
-    key = (mask * (len(payload) // 4 + 1))[:len(payload)]
-    value = int.from_bytes(payload, "big") ^ int.from_bytes(key, "big")
-    return value.to_bytes(len(payload), "big")
-
-
 class WebSocket:
     """The server half of RFC 6455 over a finished HTTP upgrade: unmasked
     frames out, masked frames in. Sends are locked because the pty pump and
     the reader (answering pings) both write."""
 
     def __init__(self, rfile, wfile, connection=None):
+        from websocket_protocol import Protocol
+
         self.rfile = rfile
         self.wfile = wfile
         self.connection = connection
-        self.lock = threading.RLock()
+        self.protocol = Protocol(self._read, self._write_frame, server=True, limit=MAX_FRAME)
+        self.lock = self.protocol.lock
         self.closed = False
         if connection is not None:
             connection.setblocking(False)
@@ -304,18 +288,11 @@ class WebSocket:
                 raise TimeoutError("terminal viewer stopped reading")
 
     def send(self, opcode: int, payload: bytes = b"") -> bool:
-        size = len(payload)
-        if size < 126:
-            header = struct.pack("!BB", 0x80 | opcode, size)
-        elif size < 1 << 16:
-            header = struct.pack("!BBH", 0x80 | opcode, 126, size)
-        else:
-            header = struct.pack("!BBQ", 0x80 | opcode, 127, size)
         with self.lock:
             if self.closed:
                 return False
             try:
-                self._write_frame(header + payload)
+                self.protocol.send(payload.decode() if opcode == 1 else payload)
             except OSError:
                 self._shutdown()
                 return False
@@ -327,7 +304,7 @@ class WebSocket:
     def close(self, code: int = 1000) -> None:
         with self.lock:
             if not self.closed:
-                self.send(0x8, struct.pack("!H", code))
+                self.protocol.close(code)
                 self._shutdown()
 
     def _shutdown(self):
@@ -341,57 +318,22 @@ class WebSocket:
     def _read(self, size: int) -> bytes | None:
         # The HTTP reader may already hold bytes from the upgrade request.
         # A nonblocking buffered read returns None while waiting for more.
-        data = bytearray()
-        while len(data) < size and not self.closed:
-            chunk = self.rfile.read(size - len(data))
-            if chunk is None:
-                self.readable.poll()
-            elif chunk:
-                data.extend(chunk)
-            else:
-                return None
-        return bytes(data) if len(data) == size else None
+        while not self.closed:
+            chunk = self.rfile.read(size)
+            if chunk is not None:
+                return chunk
+            self.readable.poll()
+        return None
 
     def recv(self) -> tuple[int, bytes] | None:
         """The next text/binary message as (opcode, payload), or None once the
         peer closes or breaks framing. Pings are answered here."""
-        message, opcode = b"", 0
-        while True:
-            head = self._read(2)
-            if head is None:
-                return None
-            fin, op = head[0] & 0x80, head[0] & 0x0F
-            masked, size = head[1] & 0x80, head[1] & 0x7F
-            if size == 126:
-                ext = self._read(2)
-                size = struct.unpack("!H", ext)[0] if ext else -1
-            elif size == 127:
-                ext = self._read(8)
-                size = struct.unpack("!Q", ext)[0] if ext else -1
-            if not masked or size < 0 or size > MAX_FRAME:
-                return None
-            mask = self._read(4)
-            payload = self._read(size)
-            if mask is None or payload is None:
-                return None
-            payload = unmask(payload, mask)
-            if op == 0x8:
-                return None
-            if op == 0x9:
-                self.send(0xA, payload)
-                continue
-            if op == 0xA:
-                continue
-            if op in (0x1, 0x2):
-                message, opcode = payload, op
-            elif op == 0x0 and opcode:
-                message += payload
-            else:
-                return None
-            if len(message) > MAX_FRAME:
-                return None
-            if fin:
-                return opcode, message
+        try:
+            opcode, payload = self.protocol.recv()
+        except (EOFError, OSError):
+            self._shutdown()
+            return None
+        return None if opcode == 8 else (opcode, payload)
 
 
 def upgrade_refusal(handler, origins) -> tuple[int, str] | None:
@@ -406,6 +348,8 @@ def upgrade_refusal(handler, origins) -> tuple[int, str] | None:
 
 def accept(handler) -> WebSocket:
     """Answers a request `upgrade_refusal` passed, and takes its connection."""
+    from websocket_protocol import accept_key
+
     handler.send_response(101, "Switching Protocols")
     handler.send_header("Upgrade", "websocket")
     handler.send_header("Connection", "Upgrade")
@@ -481,7 +425,7 @@ def _connect_host(start: bool = False) -> socket.socket | None:
         if sock is not None:
             return sock
         proc = subprocess.Popen(
-            [sys.executable, os.path.abspath(shell_host.__file__), path],
+            [sys.executable, os.path.abspath(shell_host.__file__), path, _HOST_DIR],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
         threading.Thread(target=proc.wait, name="orc-shell-host-wait", daemon=True).start()

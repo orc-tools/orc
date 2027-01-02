@@ -1,0 +1,13 @@
+{
+  "apiVersion": 4,
+  "id": "ios-simulator",
+  "name": "iPhone simulator",
+  "version": "1.0.0",
+  "description": "A live iPhone or iPad simulator in the side panel next to Chat, in every run on an iOS app. Tap, swipe and type in it.",
+  "icon": "icon.png",
+  "keywords": ["iOS simulator", "iPad", "Xcode", "serve-sim"],
+  "platforms": ["darwin"],
+  "adoptOnUpgrade": true,
+  "onByDefault": true,
+  "contributes": {"frontend": "frontend.js", "backend": "backend.py"}
+}

@@ -330,7 +330,8 @@ div.mcpc-chat-tool, .mcpc-chat-tool > summary {
   .mcpc-where { flex: 1 0 100%; margin: 0; }
   .mcpc-head:has(.mcpc-more) .mcpc-head-name { padding-right: 40px; }
   .mcpc-head-actions { flex-wrap: wrap; justify-content: flex-start; }
-  .mcpc-head-actions:empty { display: none; }
+  /* The menu sits beside the name, so with nothing else the row goes. */
+  .mcpc-head-actions:not(:has(> :not(.mcpc-more))) { display: contents; }
   .mcpc-more { position: absolute; top: 10px; right: 8px; margin: 0; }
   .mcpc-sync-foot { flex-wrap: wrap; }
   .mcpc-header-row { grid-template-columns: minmax(0, 1fr) auto; }

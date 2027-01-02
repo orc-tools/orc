@@ -329,7 +329,7 @@ code[data-file-reference]:focus-visible, code[data-asset-reference]:focus-visibl
 .md .compare, .md .before-after { display: flex; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; }
 .md .compare-card, .md .ba-pane { flex: 1 1 240px; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 0; }
 .md .compare-card > h4:first-child, .md .ba-pane > h4:first-child { margin: 0 0 8px; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted-strong); }
-.md .compare-card > :last-child, .md .ba-pane > :last-child, .md .snippet > :last-child { margin-bottom: 0; }
+.md :is(.compare-card, .ba-pane, .snippet) > :last-child { margin-bottom: 0; }
 .md .snippet { background: var(--code); border: 1px solid var(--border); border-radius: 10px; margin: 0 0 14px; overflow: hidden; }
 .md .snippet > .snippet-title { display: block; padding: 6px 12px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-strong); background: var(--panel); border-bottom: 1px solid var(--border); }
 .md .snippet pre { border: 0; border-radius: 0; margin: 0; }

@@ -1,0 +1,9 @@
+{
+  "module": "tomlkit",
+  "wheel": "tomlkit-0.15.3-py3-none-any.whl",
+  "wheelSha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1",
+  "requires": [],
+  "bytes": 53517,
+  "sha256": "2420b23f12ef960f72b2ba3fb570ae28cba520698ecf1db702995fb383bdc481",
+  "licenseSha256": "2a8afe502fe37db5eb455ab0c67ab6d1b9dcbd9e3a2a2caf1ccd003e19656672"
+}

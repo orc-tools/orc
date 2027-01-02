@@ -3,7 +3,7 @@
    animations show. Only transform and opacity move, so a slow read costs
    nothing to draw. The first scene loads this sheet; ui/orc-aliases.css holds
    the frame and its words, which show without it. */
-.loading-scene .ls-art { visibility: visible; }
+.loading-scene .ls-art { visibility: inherit; }
 .ls-art svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .ls-art i { display: block; }
 
@@ -78,6 +78,10 @@
 @media (max-width: 480px) {
   .ls-tiles { gap: 8px; }
   .ls-tiles > span { width: 36px; height: 36px; }
+}
+/* Seven tiles are wider than a small phone's card. */
+@media (max-width: 400px) {
+  .ls-tiles > span:nth-child(n + 6) { display: none; }
 }
 @media (forced-colors: active) {
   .ls-art { forced-color-adjust: none; }

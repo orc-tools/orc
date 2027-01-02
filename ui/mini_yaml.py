@@ -1,6 +1,6 @@
 """A small YAML reader for API description files.
 
-Orc stays stdlib-only, so it cannot use PyYAML. This reads the YAML that
+This standard-library reader handles the YAML that
 OpenAPI tools such as rswag and Swagger write: block mappings and sequences,
 plain and quoted scalars, flow collections, block scalars, comments, simple
 anchors and aliases, and the first document of a stream. Anything else raises
@@ -49,7 +49,7 @@ _FLOAT = re.compile(r"[-+]?(\d[\d_]*\.\d*|\.\d+|\d[\d_]*)([eE][-+]?\d+)?$")
 _BLOCK_HEADER = re.compile(r"([|>])([-+]?)([1-9]?)([-+]?)$")
 _ANCHOR = re.compile(r"&([^\s,\[\]{}]+)\s*")
 _ALIAS = re.compile(r"\*([^\s,\[\]{}]+)$")
-_TAG = re.compile(r"!!?[A-Za-z0-9_:./-]*\s*")
+_TAG = re.compile(r"(!!?[A-Za-z0-9_:./-]*)\s*")
 
 _ESCAPES = {
     "0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n",
@@ -78,8 +78,28 @@ def loads(text):
         raise YamlError(f"cannot read this YAML ({type(exc).__name__})", parser.current_line()) from None
 
 
-def _scalar(text):
+def _properties(text, pos=0):
+    """An anchor and a tag may precede a value in either order."""
+    anchor = tag = None
+    while pos < len(text) and text[pos] in "&!":
+        if text[pos] == "&" and anchor is None:
+            match = _ANCHOR.match(text, pos)
+            if not match:
+                break
+            anchor = match.group(1)
+        elif text[pos] == "!" and tag is None:
+            match = _TAG.match(text, pos)
+            tag = match.group(1)
+        else:
+            break
+        pos = match.end()
+    return anchor, tag, pos
+
+
+def _scalar(text, tag=None):
     """Type one plain scalar: booleans, nulls, ints and floats, else a string."""
+    if tag == "!!str":
+        return text
     if text in ("", "~", "null", "Null", "NULL"):
         return None
     if text in ("true", "True", "TRUE"):
@@ -135,8 +155,11 @@ def _find_key_colon(text):
     A key ends at a colon followed by a space or the end of the line, outside
     quotes and flow brackets, so ``activity:read`` and URLs stay scalars.
     """
-    if text[:1] in "\"'":
-        end = _quoted_end(text, 0)
+    start = 0
+    if text.startswith(("!", "&")):
+        _, _, start = _properties(text)
+    if text.startswith(("\"", "'"), start):
+        end = _quoted_end(text, start)
         if end < 0:
             return -1
         rest = text[end + 1:]
@@ -144,7 +167,7 @@ def _find_key_colon(text):
         if stripped.startswith(":") and (len(stripped) == 1 or stripped[1] in " \t"):
             return end + 1 + (len(rest) - len(stripped))
         return -1
-    if text[:1] in "[{":
+    if text.startswith(("[", "{"), start):
         return -1
     for i, c in enumerate(text):
         if c == ":" and (i + 1 == len(text) or text[i + 1] in " \t"):
@@ -241,15 +264,10 @@ class _Flow:
 
     def value(self):
         self.skip()
-        anchor = None
-        match = _ANCHOR.match(self.text, self.pos)
-        if match:
-            anchor = match.group(1)
-            self.pos = match.end()
-        match = _TAG.match(self.text, self.pos)
-        if match and self.text[self.pos:self.pos + 1] == "!":
-            self.pos = match.end()
+        anchor, tag, self.pos = _properties(self.text, self.pos)
         c = self.text[self.pos:self.pos + 1]
+        if tag == "!!str" and c in ("[", "{", "*"):
+            self.error("!!str needs a scalar")
         if c == "[":
             result = self.sequence()
         elif c == "{":
@@ -270,7 +288,7 @@ class _Flow:
             self.pos = match.end()
             result = self.anchors[name]
         else:
-            result = _scalar(self.plain())
+            result = _scalar(self.plain(), tag)
         if anchor:
             self.anchors[anchor] = result
         return result
@@ -474,18 +492,21 @@ class _Parser:
             if colon < 0:
                 raise YamlError(f"expected 'key: value', found {content!r}", number)
             raw_key = content[:colon].strip()
-            if raw_key[:1] in "\"'":
-                key = _unquote(raw_key, number)
+            match = _TAG.match(raw_key)
+            tagged = match and match.group(1) == "!!str"
+            key_text = raw_key[match.end():] if tagged else raw_key
+            if key_text.startswith(("\"", "'")):
+                key = _unquote(key_text, number)
             else:
-                key = _scalar(raw_key) if raw_key else None
+                key = key_text if tagged else _scalar(key_text)
             rest = content[colon + 1:].strip()
             self.i += 1
             if key == "<<" and raw_key == "<<":
-                merges.append((self.value_after_key(rest, indent, number), number))
+                merges.append((self.value(rest, indent, number, after_key=True), number))
                 continue
             if key in result:
                 raise YamlError(f"duplicate key {key!r}", number)
-            result[_key(key, number)] = self.value_after_key(rest, indent, number)
+            result[_key(key, number)] = self.value(rest, indent, number, after_key=True)
         # Merge keys ("<<: *defaults") fill in keys the mapping did not set.
         for merged, number in merges:
             sources = merged if isinstance(merged, list) else [merged]
@@ -496,40 +517,29 @@ class _Parser:
                     result.setdefault(k, v)
         return result
 
-    def value_after_key(self, rest, indent, number):
-        """Read the value of a ``key:`` whose remaining text is ``rest``."""
-        anchor = None
-        match = _ANCHOR.match(rest)
-        if match:
-            anchor, rest = match.group(1), rest[match.end():]
-        if rest.startswith("!"):
-            rest = _TAG.sub("", rest, count=1)
-        if not rest:
+    def value(self, text, parent_indent, number, *, after_key=False):
+        """Read a scalar, collection or alias, including a value below its key."""
+        anchor, tag, start = _properties(text)
+        text = text[start:]
+        if tag == "!!str" and not text:
             line = self.peek()
-            if line is not None and line[0] == indent and self.is_seq_item(line[1]):
+            if line is not None and line[0] > parent_indent:
+                text, number = _strip_comment(line[1]), line[2]
+                self.i += 1
+                if self.is_seq_item(text) or _find_key_colon(text) >= 0:
+                    raise YamlError("!!str needs a scalar", number)
+        if tag == "!!str" and text.startswith(("[", "{", "*")):
+            raise YamlError("!!str needs a scalar", number)
+        if not text and tag == "!!str":
+            value = ""
+        elif not text:
+            line = self.peek()
+            if after_key and line is not None and line[0] == parent_indent and self.is_seq_item(line[1]):
                 # A sequence may sit at the same indent as its parent key.
-                value = self.sequence(indent)
+                value = self.sequence(parent_indent)
             else:
-                value = self.node(indent)
-        else:
-            value = self.value(rest, indent, number)
-        if anchor:
-            self.anchors[anchor] = value
-        return value
-
-    def value(self, text, parent_indent, number):
-        """Read an inline value: scalar, flow collection, alias or block scalar."""
-        anchor = None
-        match = _ANCHOR.match(text)
-        if match:
-            anchor, text = match.group(1), text[match.end():]
-            if not text:
                 value = self.node(parent_indent)
-                self.anchors[anchor] = value
-                return value
-        if text.startswith("!"):
-            text = _TAG.sub("", text, count=1)
-        if _ALIAS.match(text):
+        elif _ALIAS.match(text):
             name = text[1:]
             if name not in self.anchors:
                 raise YamlError(f"unknown alias *{name}", number)
@@ -541,7 +551,7 @@ class _Parser:
         elif text[:1] in "\"'":
             value = self.quoted(text, parent_indent, number)
         else:
-            value = _scalar(self.plain(text, parent_indent))
+            value = _scalar(self.plain(text, parent_indent), tag)
         if anchor:
             self.anchors[anchor] = value
         return value

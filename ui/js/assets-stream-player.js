@@ -191,7 +191,6 @@ export function targetMatchesFilter(target, query, category) {
   return hay.includes(query);
 }
 
-const POLL_MS = 600;
 const DEFAULT_CODECS = [
   'video/mp4; codecs="avc1.640028,mp4a.40.2"',
   'video/mp4; codecs="avc1.4d401f,mp4a.40.2"',
@@ -200,87 +199,25 @@ const DEFAULT_CODECS = [
   'video/mp4; codecs="avc1.42E01E"',
 ];
 
-function resolveUri(uri, baseUrl) {
-  if (!uri) return '';
-  if (!baseUrl) return uri;
-  try {
-    const origin = 'http://localhost';
-    const base = new URL(baseUrl, origin);
-    const resolved = new URL(uri, base);
-    return baseUrl.startsWith('/') && resolved.origin === origin
-      ? `${resolved.pathname}${resolved.search}${resolved.hash}`
-      : resolved.href;
-  } catch {
-    return uri;
-  }
-}
-
-function unquote(raw) {
-  const trimmed = String(raw || '').trim();
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"'))
-    || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-export function parseMediaPlaylist(text, baseUrl = '') {
-  const lines = String(text || '').split(/\r?\n/);
-  let initUri = null;
-  let pendingDuration = null;
-  let ended = false;
-  const segments = [];
-  let totalDuration = 0;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith('#EXT-X-MAP:')) {
-      const match = /(?:^|,)URI=("[^"]*"|'[^']*'|[^,\s]+)/.exec(line.slice('#EXT-X-MAP:'.length));
-      if (match) initUri = unquote(match[1]);
-    } else if (line.startsWith('#EXTINF:')) {
-      const num = parseFloat(line.slice('#EXTINF:'.length).split(',', 1)[0]);
-      pendingDuration = Number.isFinite(num) && num >= 0 ? num : 0;
-    } else if (line === '#EXT-X-ENDLIST') {
-      ended = true;
-    } else if (!line.startsWith('#')) {
-      const duration = pendingDuration ?? 0;
-      pendingDuration = null;
-      totalDuration += duration;
-      segments.push({
-        uri: line,
-        url: resolveUri(line, baseUrl),
-        duration,
-      });
-    }
-  }
-
-  return {
-    initUri,
-    initUrl: initUri ? resolveUri(initUri, baseUrl) : null,
-    segments,
-    ended,
-    totalDuration,
-  };
-}
-
-function waitForUpdateEnd(sourceBuffer) {
-  if (!sourceBuffer.updating) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onEnd = () => { cleanup(); resolve(); };
-    const onErr = () => { cleanup(); reject(new Error('SourceBuffer error')); };
-    const cleanup = () => {
-      sourceBuffer.removeEventListener('updateend', onEnd);
-      sourceBuffer.removeEventListener('error', onErr);
-    };
-    sourceBuffer.addEventListener('updateend', onEnd);
-    sourceBuffer.addEventListener('error', onErr);
-  });
-}
-
 function pickMimeType(MediaSourceImpl, preferredCodec) {
   const candidates = preferredCodec ? [preferredCodec, ...DEFAULT_CODECS] : DEFAULT_CODECS;
   return candidates.find(mime => mime && MediaSourceImpl.isTypeSupported(mime)) || null;
+}
+
+function usesNativeHls(video, mime) {
+  // Chromium advertises native HLS but can lose playback as a live window rolls.
+  if (mime && /Chrom(?:e|ium)\//.test(navigator.userAgent)) return false;
+  return Boolean(video.canPlayType?.('application/vnd.apple.mpegurl'));
+}
+
+const loadHls = () => import('../vendor/orc-hls.min.js');
+
+// Overlap the module load with capture startup. The browser shares the import
+// with attachLiveStream, which owns playback and reports any load failure.
+export function preloadLiveStream(video = document.createElement('video')) {
+  const source = window.MediaSource || window.ManagedMediaSource;
+  const mime = source && pickMimeType(source);
+  if (mime && !usesNativeHls(video, mime)) loadHls().catch(() => {});
 }
 
 export function attachLiveStream(video, { playlistUrl, codec = null, onUpdate = null, onError = null } = {}) {
@@ -291,11 +228,8 @@ export function attachLiveStream(video, { playlistUrl, codec = null, onUpdate = 
 
   const MediaSourceImpl = window.MediaSource || window.ManagedMediaSource;
   const mime = MediaSourceImpl && pickMimeType(MediaSourceImpl, codec);
-  // Chromium also advertises native HLS, but can continuously refetch a rolling
-  // playlist and lose playback as the host removes old segments.
-  const useMse = mime && /Chrom(?:e|ium)\//.test(navigator.userAgent);
   // Safari and WKWebView play CMAF HLS natively when given the playlist URL.
-  if (!useMse && video.canPlayType && video.canPlayType('application/vnd.apple.mpegurl')) {
+  if (usesNativeHls(video, mime)) {
     let destroyed = false;
     const onMediaError = () => {
       if (!destroyed) onError?.('Live stream playback failed.');
@@ -323,100 +257,63 @@ export function attachLiveStream(video, { playlistUrl, codec = null, onUpdate = 
     return { mode: 'unsupported', destroy() {} };
   }
 
-  let destroyed = false;
-  let pollTimer = 0;
-  let controller = new AbortController();
+  // Callers play synchronously, while they still have the user's gesture.
+  // Give hls.js this same source so attaching it won't abort that play().
   const mediaSource = new MediaSourceImpl();
   const objectUrl = URL.createObjectURL(mediaSource);
-  let sourceBuffer = null;
-  let initLoaded = false;
-  const seenSegments = new Set();
+  video.src = objectUrl;
+  const controller = { mode: 'mse', timeOffset: 0, destroy };
+  let hls = null;
+  let destroyed = false;
 
-  const cleanup = () => {
+  function destroy() {
     if (destroyed) return;
     destroyed = true;
-    if (pollTimer) clearTimeout(pollTimer);
-    pollTimer = 0;
-    controller.abort();
-    if (mediaSource.readyState === 'open' && !sourceBuffer?.updating) {
-      try { mediaSource.endOfStream(); } catch {}
-    }
     video.pause();
-    video.removeAttribute('src');
-    video.load();
-    URL.revokeObjectURL(objectUrl);
-  };
-
-  async function fetchBytes(url) {
-    const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
-    if (!response.ok) throw new Error(`Stream request failed (${response.status})`);
-    return response.arrayBuffer();
-  }
-
-  async function appendBytes(bytes) {
-    if (destroyed || !sourceBuffer || mediaSource.readyState !== 'open') return;
-    await waitForUpdateEnd(sourceBuffer);
-    if (destroyed || mediaSource.readyState !== 'open') return;
-    sourceBuffer.appendBuffer(bytes);
-    await waitForUpdateEnd(sourceBuffer);
-  }
-
-  async function pump() {
-    if (destroyed) return;
-    try {
-      const response = await fetch(playlistUrl, { cache: 'no-store', signal: controller.signal });
-      if (!response.ok) throw new Error(`Playlist unavailable (${response.status})`);
-      const text = await response.text();
-      if (destroyed) return;
-      const parsed = parseMediaPlaylist(text, playlistUrl);
-      onUpdate?.(parsed);
-      if (parsed.initUrl && !initLoaded) {
-        const initBytes = await fetchBytes(parsed.initUrl);
-        await appendBytes(initBytes);
-        initLoaded = true;
-      }
-      const inPlaylist = new Set(parsed.segments.map(segment => segment.url));
-      for (const url of seenSegments) if (!inPlaylist.has(url)) seenSegments.delete(url);
-      if (sourceBuffer.buffered.length && video.currentTime - sourceBuffer.buffered.start(0) > 60) {
-        sourceBuffer.remove(sourceBuffer.buffered.start(0), video.currentTime - 30);
-        await waitForUpdateEnd(sourceBuffer);
-      }
-      for (const seg of parsed.segments) {
-        if (destroyed) return;
-        if (seenSegments.has(seg.url)) continue;
-        const bytes = await fetchBytes(seg.url);
-        await appendBytes(bytes);
-        seenSegments.add(seg.url);
-        if (sourceBuffer.buffered.length && video.currentTime < sourceBuffer.buffered.start(0)) {
-          video.currentTime = sourceBuffer.buffered.start(0);
-        }
-      }
-      if (parsed.ended) {
-        if (!destroyed && mediaSource.readyState === 'open' && !sourceBuffer?.updating) {
-          try { mediaSource.endOfStream(); } catch {}
-        }
-        return;
-      }
-    } catch (error) {
-      if (destroyed || error?.name === 'AbortError') return;
-      onError?.(error?.message || 'Live stream interrupted.');
-      return;
+    if (hls) {
+      hls.destroy();
+    } else {
+      // Switched away before the module took ownership of the object URL.
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(objectUrl);
     }
-    if (!destroyed) pollTimer = setTimeout(pump, POLL_MS);
   }
 
-  mediaSource.addEventListener('sourceopen', () => {
+  function fail() {
     if (destroyed) return;
-    try {
-      sourceBuffer = mediaSource.addSourceBuffer(mime);
-    } catch (error) {
-      onError?.(error?.message || 'Could not initialize stream decoder.');
-      cleanup();
-      return;
-    }
-    pump();
-  }, { once: true });
+    destroy();
+    onError?.('Live stream playback failed.');
+  }
 
-  video.src = objectUrl;
-  return { mode: 'mse', destroy: cleanup };
+  loadHls().then(({ default: Hls }) => {
+    if (destroyed) return;
+    hls = new Hls({
+      enableWorker: false,
+      startPosition: 0, // Play a growing recording from the start, not the live edge.
+      backBufferLength: 30,
+    });
+    // Orc returns 404 while a live file isn't ready. Retry it and dropped
+    // connections (XHR status 0) with the same limits as server errors.
+    const { manifestLoadPolicy, playlistLoadPolicy, fragLoadPolicy } = hls.config;
+    for (const policy of [manifestLoadPolicy, playlistLoadPolicy, fragLoadPolicy]) {
+      policy.default.errorRetry.shouldRetry = (config, count, timeout, response, retry) =>
+        retry || (count < config.maxNumRetry && (response?.code === 404 || response?.code === 0));
+    }
+    // hls.js puts the first available segment at zero. Keep the original
+    // CMAF clock for seeks and the handoff to the complete recording.
+    hls.once(Hls.Events.INIT_PTS_FOUND, (_, { initPTS, timescale }) => {
+      controller.timeOffset = Math.max(0, initPTS / timescale);
+    });
+    hls.on(Hls.Events.LEVEL_UPDATED, (_, { details }) => {
+      onUpdate?.({ totalDuration: details.edge + controller.timeOffset, ended: !details.live });
+    });
+    hls.on(Hls.Events.ERROR, (_, { fatal }) => {
+      if (fatal) fail(); // Leave recoverable errors to hls.js's retry policy.
+    });
+    hls.attachMedia({ media: video, mediaSource });
+    hls.loadSource(playlistUrl);
+  }).catch(fail);
+
+  return controller;
 }

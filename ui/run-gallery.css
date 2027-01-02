@@ -57,7 +57,8 @@
 }
 .rg-clip span:empty { display: none; }
 
-/* A picture speaks for itself until it is pointed at, or found by a search. */
+/* A picture speaks for itself until it is pointed at, or found by a search.
+   While it is still coming its words stand in for it. */
 .rg-words {
   position: absolute; inset: auto 0 0; padding: 30px 10px 9px; background: linear-gradient(transparent, color-mix(in srgb, black 82%, transparent) 55%); color: white;
   opacity: 0; transition: opacity .14s ease-out;
@@ -68,7 +69,9 @@
 .rg-words small { display: block; margin-top: 2px; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 :is(.rg-tile:hover, .rg-open:focus-visible, [data-searching]) .rg-words { opacity: 1; }
 :is(.rg-tile:hover, .rg-open:focus-visible, [data-searching]) .rg-clip { opacity: 0; }
-.rg-tile[data-state="waiting"] .rg-words { background: none; color: var(--heading); }
+.rg-tile[data-state="waiting"] .rg-words { background: none; color: var(--heading); opacity: 1; }
+/* One that arrives at once never shows them, with animations off too. */
+#run-gallery-view:not([data-searching]) .rg-tile[data-state="waiting"] .rg-words { animation: orc-fade-in 180ms ease-out backwards; animation-delay: 300ms !important; }
 .rg-star {
   position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
   background: color-mix(in srgb, black 74%, transparent); color: white; opacity: 0; transition: opacity .14s ease-out; cursor: var(--orc-cursor-pointer, pointer);

@@ -105,6 +105,9 @@
   background: var(--accent); -webkit-mask: var(--tusk); mask: var(--tusk); }
 /* A line of words that names a wait keeps its own look and gains the spinner. */
 .is-waiting::before { width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; }
+/* A wait that is over at once never shows, with animations off too. :root twice
+   outranks the rule that takes every delay away then (shell-base.css). */
+:root:root .late-wait { animation: orc-fade-in 180ms ease-out backwards; animation-delay: 300ms !important; }
 /* The frame of a loading scene (ui/js/loading-scene.js). Its drawing stays
    hidden until ui/loading-scenes.css has loaded. */
 .loading-scene { display: grid; justify-items: center; align-content: center; gap: 18px; box-sizing: border-box; min-height: clamp(280px, 52vh, 460px); padding: 32px 16px; text-align: center; }

@@ -13,7 +13,8 @@ import { DESIGN_DEFAULT_VARIATION, DESIGN_MAX_VARIANTS, DESIGN_MIN_VARIANTS, DES
 const CODEX_DEFAULT = 'gpt-6.3-astra';
 const LOCAL_MODELS = {
   claude: [
-    ['claude-opus-5-5', 'Opus 5.5', 'Complex reasoning', 'opus'],
+    ['claude-opus-5-6', 'Opus 5.6', 'Complex reasoning', 'opus'],
+    ['claude-opus-5-5', 'Opus 5.5', 'Previous complex reasoning', 'opus'],
     ['claude-sonnet-5-5', 'Sonnet 5.5', 'Everyday coding', 'sonnet'],
     ['claude-fable-5-2', 'Fable 5.2', 'Long-running work', 'fable'],
     ['claude-haiku-5-5', 'Haiku 5.5', 'Quick tasks'],

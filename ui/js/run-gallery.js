@@ -20,8 +20,10 @@ const ROUTE = 'run-gallery';
 const AHEAD = 900;
 // Runs with pictures read each way while one is open large.
 const AROUND = 3;
-// The narrowest a column gets, and the gap round each picture. A phone has two.
+// The target column width and the gap round each picture. A phone has two.
 const COLUMN = 270, GAP = 14, PHONE_GAP = 8;
+// Uneven widths stagger even identical screenshots without cropping them.
+const COLUMN_WEIGHTS = [14, 8, 11, 6, 10];
 // A tile's width for its height. A wider or taller picture is cropped to fill
 // it, and one still to be read takes the shape most of them have.
 const NARROWEST = .5, WIDEST = 3.2, GUESS = 1.78;
@@ -390,12 +392,16 @@ function placeColumns(room) {
     columns = count;
     for (const tile of tiles.values()) tile.column = null;
   }
-  const width = (room - gap * (count - 1)) / count, feet = Array(count).fill(0);
+  const shares = [0], feet = Array(count).fill(0);
+  for (let i = 0; i < count; i++) shares.push(shares[i] + COLUMN_WEIGHTS[i % COLUMN_WEIGHTS.length]);
+  const unit = (room - gap * (count - 1)) / shares[count];
+  const edges = shares.map((share, i) => Math.round(share * unit) + i * gap);
   list.forEach(({ id }, index) => {
     const tile = tiles.get(id);
     const column = tile?.column ?? feet.indexOf(Math.min(...feet));
+    const left = edges[column], width = edges[column + 1] - gap - left;
     const height = Math.round(width / (tile?.ratio || GUESS));
-    places.set(id, { index, column, left: column * (width + gap), top: feet[column], width, height });
+    places.set(id, { index, column, left, top: feet[column], width, height });
     feet[column] += height + gap;
   });
   board.style.height = `${Math.max(0, Math.max(...feet) - gap)}px`;

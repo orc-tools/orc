@@ -77,6 +77,7 @@ export function shipActionsKey(meta) {
     Boolean(meta.mergeCheckoutWait), meta.mergeWaitingOn?.runId,
     Boolean(meta.mergeConflict), Boolean(meta.mergeConflict?.resolutionPending),
     meta.shipReverify?.state, meta.shipReverify?.head, meta.shipReverify?.done,
+    meta.ampThread?.blocked, meta.ampThread?.unlisted, meta.ampThread?.remote,
   ]);
 }
 

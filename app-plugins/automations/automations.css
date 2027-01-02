@@ -49,6 +49,7 @@
 #automations-view > .overview .art { display: block; width: 36px; height: 36px; flex: none; }
 #automations-view > .overview .links { gap: 18px; }
 #automations-view > .overview .starts { display: contents; }
+#automations-view > .unread > p { margin-bottom: 12px; }
 #automations-view > .overview .mobile-links { display: none; }
 #automations-view > .overview .secondary { display: inline-flex; align-items: center; gap: 6px; color: var(--heading); background: var(--chip); padding: 7px 14px; border: 1px solid var(--border); border-radius: 8px; }
 #automations-view > .overview .back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 14px; }
@@ -80,7 +81,8 @@
 #automations-view > .overview .pick small { font-size: 13px; }
 #automations-view > .overview .row { position: relative; padding: 9px 12px; gap: 10px; }
 #automations-view > .overview .copy { min-width: 0; flex: 1; }
-#automations-view > .overview .name { display: block; width: 100%; color: var(--heading); font-weight: 600; overflow-wrap: anywhere; }
+/* The name takes presses for its whole row, so it needs no touch height of its own. */
+#automations-view > .overview .name { display: block; width: 100%; min-height: 0; color: var(--heading); font-weight: 600; overflow-wrap: anywhere; }
 #automations-view > .overview .name::after { content: ""; position: absolute; inset: 0; }
 #automations-view > .overview .copy small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #automations-view > .overview .result { font-size: 12px; display: flex; align-items: center; gap: 5px; margin-top: 2px; }
@@ -501,14 +503,13 @@
 #automations-view .builder .group .fold { display: inline-flex; margin-left: auto; color: var(--muted-strong); }
 #automations-view .builder .group[aria-expanded=true] .fold { transform: rotate(180deg); }
 :is(#automations-view .builder, .automations-held) .cell { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-:is(#automations-view .kinds, .automations-held [data-new]) .cell { width: 24px; height: 24px; }
+:is(#automations-view .kinds, .automations-held[data-new]) .cell { width: 24px; height: 24px; }
 #automations-view .builder .kinds .cell svg { width: 14px; height: 14px; }
 
 #automations-view .builder .flow { display: grid; grid-template-columns: minmax(0, .67fr) minmax(388px, 1fr); grid-template-rows: repeat(var(--rows), max-content) 1fr; column-gap: 40px; align-items: start; }
 #automations-view .builder .flow > * { grid-column: 1; min-width: 0; }
 #automations-view .builder .flow > .panel { grid-column: 2; grid-row: 1/-1; position: sticky; top: 12px; }
 #automations-view .builder .block { position: relative; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-#automations-view .builder .block[data-held] { display: none; }
 #automations-view .builder .flow > :is(.block, .adding, .landing):not(:first-child) { margin-top: 16px; }
 #automations-view .builder .block:not(:first-child)::before { content: ""; position: absolute; left: 25px; top: -17px; width: 1px; height: 16px; background: var(--border); }
 #automations-view .builder .block.picked { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
@@ -532,11 +533,13 @@
 #automations-view .builder .made .line.bad { color: var(--red-text); }
 #automations-view .builder .made .line:is(.bad, .quiet) svg { color: inherit; }
 #automations-view .builder .lost-line { padding: 0 12px 11px 49px; color: var(--red-text); font-size: 12px; }
-#automations-view .builder .landing { border: 2px dashed var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+#automations-view .builder :is(.flow, .parts) > .landing { outline: 2px dashed var(--accent); outline-offset: -2px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+#automations-view .builder .landing > * { visibility: hidden; }
+#automations-view .builder button.landing { color: transparent; min-height: 38px; }
 #automations-view[data-dragging], #automations-view[data-dragging] * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
 .automations-held { position: fixed; z-index: 60; left: 0; top: 0; pointer-events: none; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); box-shadow: var(--float-shadow); color: var(--heading); font-size: 14px; line-height: 1.5; }
 .automations-held button { display: flex; align-items: center; color: inherit; font: inherit; }
-.automations-held > button { gap: 7px; width: 100%; padding: 4px 8px 4px 5px; border: 0; background: none; font-size: 12px; }
+button.automations-held { display: flex; align-items: center; gap: 7px; padding: 4px 8px 4px 5px; font-size: 12px; }
 .automations-held small { color: var(--muted-strong); font-size: 12px; }
 .automations-held svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .automations-held .solid { fill: currentColor; stroke: none; }
@@ -589,8 +592,7 @@
 #automations-view .builder .parts { padding-right: 30px; }
 #automations-view .builder .part { position: relative; display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; align-items: start; }
 #automations-view .builder :is(.part, .landing) + :is(.part, .landing) { margin-top: 8px; }
-#automations-view .builder .parts .landing { height: 38px; border-radius: 8px; }
-#automations-view .builder .part[data-held] { display: none; }
+#automations-view .builder .parts .landing { border-radius: 8px; }
 :is(#automations-view .builder, .automations-held) .part-row { display: flex; align-items: center; gap: 2px; height: 36px; cursor: grab; user-select: none; -webkit-user-select: none; }
 #automations-view .builder .part-row .grip { position: absolute; left: -22px; }
 #automations-view .builder .part.first .part-row { cursor: default; }

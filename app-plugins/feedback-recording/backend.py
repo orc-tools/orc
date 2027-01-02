@@ -495,7 +495,7 @@ def _run_local_app_audio_transcription(folder, media_path, audio_track_index):
         if tmp_path.is_file():
             tmp_path.replace(output_path)
         else:
-            write_transcript(output_path, [])
+            output_path.touch()
         return 'ready', None
     except (OSError, subprocess.SubprocessError) as exc:
         tmp_path.unlink(missing_ok=True)
@@ -838,7 +838,6 @@ def session_summary(folder):
         summary['elapsedSeconds'] = float(meta['elapsedSeconds'])
     if origin == 'wispr' and wispr_meta and isinstance(wispr_meta.get('key'), str):
         summary['wisprKey'] = wispr_meta['key']
-        summary['wisprFetched'] = True
     return summary
 
 
@@ -1049,16 +1048,22 @@ class Service:
                 return 'transcribing'
             _backfill_active.add(key)
 
+        def save(status, rows=None, **details):
+            # Deleting holds the same lock, so a late result never brings a deleted recording back.
+            with _backfill_lock:
+                if not (folder / 'session.json').is_file():
+                    return
+                if rows is not None:
+                    write_transcript(folder / APP_TRANSCRIPT_FILE, rows)
+                write_json(folder / APP_TRANSCRIPT_META_FILE, {
+                    'status': status, **details, 'checkedAt': utc_now()})
+
         def worker():
             try:
                 streams = probe_audio_tracks(media)
                 track_index = select_app_audio_track_index(streams)
                 if track_index is None:
-                    write_json(folder / APP_TRANSCRIPT_META_FILE, {
-                        'status': 'unavailable',
-                        'reason': 'mixed-or-single-track',
-                        'checkedAt': utc_now(),
-                    })
+                    save('unavailable', reason='mixed-or-single-track')
                     return
                 if callable(custom):
                     try:
@@ -1082,24 +1087,12 @@ class Service:
                                 'matchStatus': 'manual',
                                 'channel': 'app',
                             })
-                        write_transcript(folder / APP_TRANSCRIPT_FILE, clean_rows)
-                        write_json(folder / APP_TRANSCRIPT_META_FILE, {
-                            'status': 'ready',
-                            'trackIndex': track_index,
-                            'checkedAt': utc_now(),
-                        })
+                        save('ready', clean_rows, trackIndex=track_index)
                     except Exception as exc:
-                        write_json(folder / APP_TRANSCRIPT_META_FILE, {
-                            'status': 'failed',
-                            'reason': str(exc)[:240],
-                            'checkedAt': utc_now(),
-                        })
+                        save('failed', reason=str(exc)[:240])
                     return
                 status, reason = _run_local_app_audio_transcription(folder, media, track_index)
-                payload = {'status': status, 'trackIndex': track_index, 'checkedAt': utc_now()}
-                if reason:
-                    payload['reason'] = reason
-                write_json(folder / APP_TRANSCRIPT_META_FILE, payload)
+                save(status, trackIndex=track_index, **({'reason': reason} if reason else {}))
             finally:
                 with _backfill_lock:
                     _backfill_active.discard(key)
@@ -1204,7 +1197,7 @@ class Service:
         folder = self.sessions_dir() / session_id
         return folder if folder.is_dir() else None
 
-    def list_sessions(self, *, refresh_wispr=True):
+    def list_sessions(self):
         root = self.sessions_dir()
         local = []
         if root.is_dir():
@@ -1213,51 +1206,17 @@ class Service:
                     summary = session_summary(folder)
                     if summary is not None:
                         local.append(summary)
-        wispr_client = self.wispr()
-        hidden_keys = wispr_client.hidden_keys()
-        visible_local = [
+        hidden_keys = self.wispr().hidden_keys()
+        visible = [
             item for item in local
-            if not (item.get('origin') == 'wispr' and item.get('wisprKey') in hidden_keys)
+            if not (item['origin'] == 'wispr' and item.get('wisprKey') in hidden_keys)
         ]
-        existing_ids = {item['id'] for item in local}
-        combined = list(visible_local)
-        if wispr_client.connected():
-            if refresh_wispr:
-                try:
-                    wispr_client.sync_index(force=False, allow_network=self.allow_network())
-                except wispr_module.WisprError:
-                    pass
-            for entry in wispr_client.visible_index_items(existing_ids):
-                combined.append({
-                    'id': entry['key'],
-                    'app': 'Wispr Flow',
-                    'title': entry.get('title') or ('Untitled note' if entry.get('kind') == 'note' else 'Untitled meeting'),
-                    'windowTitle': None,
-                    'startedAt': entry.get('startedAt') or None,
-                    'endedAt': None,
-                    'state': 'saved',
-                    'stopReason': 'stopped',
-                    'sources': {'video': False, 'appAudio': False, 'mic': True},
-                    'origin': 'wispr',
-                    'kind': 'wispr-note' if entry.get('kind') == 'note' else 'wispr-meeting',
-                    'wisprKey': entry['key'],
-                    'wisprFetched': False,
-                    'hasVideo': False,
-                    'hasVoice': False,
-                    'hasAudio': False,
-                    'hasTranscript': True,
-                    'reviewState': None,
-                    'hasReviewWork': False,
-                    'bytes': 0,
-                    'consent': None,
-                    'speakers': {},
-                })
         # Newest first, compared in UTC since local recordings keep their
         # offset. Anything without a start time goes last.
         def newest_first(item):
             started = wispr_module.utc_iso(item.get('startedAt')) or ''
             return (bool(started), started, item['id'])
-        return sorted(combined, key=newest_first, reverse=True)
+        return sorted(visible, key=newest_first, reverse=True)
 
     def handle(self, handler, method, path):
         if path != ROUTE and not path.startswith(ROUTE + '/'):
@@ -1290,34 +1249,19 @@ class Service:
             return self.wispr_callback(handler)
         if parts == ['wispr', 'disconnect'] and method == 'POST':
             return self.wispr_disconnect(handler)
-        if parts == ['wispr', 'refresh'] and method == 'POST':
-            return self.wispr_refresh(handler)
-        if parts == ['wispr', 'hidden'] and method == 'GET':
-            return self.respond(handler, {'items': self.wispr().hidden_items(), 'wispr': self.wispr_status_dict(handler)})
-        if parts == ['wispr', 'hide'] and method == 'POST':
-            return self.wispr_hide(handler)
+        if parts == ['wispr', 'items'] and method == 'GET':
+            return self.wispr_items(handler)
+        if parts == ['wispr', 'import'] and method == 'POST':
+            return self.wispr_import(handler)
         if parts == ['sessions'] and method == 'GET':
             return self.respond(handler, {
-                'sessions': self.list_sessions(refresh_wispr=False),
+                'sessions': self.list_sessions(),
                 'wispr': self.wispr_status_dict(handler),
             })
         if parts == ['voice'] and method == 'POST':
             return self.start_voice(handler)
         if len(parts) >= 2 and parts[0] == 'sessions':
-            session_key = parts[1]
-            if len(parts) == 2 and method == 'GET' and wispr_module.WISPR_KEY_RE.fullmatch(session_key):
-                try:
-                    resolved_id = self.wispr().materialize_item(
-                        session_key, self.sessions_dir(), allow_network=self.allow_network())
-                except wispr_module.NotSignedIn as error:
-                    handler.json_error(401, str(error))
-                    return True
-                except wispr_module.WisprError as error:
-                    code = 404 if 'no longer' in str(error).lower() or 'no such' in str(error).lower() else 502
-                    handler.json_error(code, str(error))
-                    return True
-                session_key = resolved_id
-            folder = self.session_folder(session_key)
+            folder = self.session_folder(parts[1])
             if folder is None:
                 handler.json_error(404, 'No such recording')
                 return True
@@ -2080,7 +2024,8 @@ class Service:
         if summary and summary['state'] in ACTIVE_STATES:
             handler.json_error(409, 'Stop the recording before deleting it.')
             return True
-        failed = remove_session_folder(folder)
+        with _backfill_lock:
+            failed = remove_session_folder(folder)
         if failed:
             shown = [f"{item['path']} ({item['error']})" for item in failed[:5]]
             extra = len(failed) - len(shown)
@@ -2276,10 +2221,6 @@ class Service:
             notice = None
         if notice and notice.get('ok') and self.allow_network():
             self.context.get('sign_in_finished', lambda: None)()
-            try:
-                self.wispr().sync_index(force=True, allow_network=True)
-            except wispr_module.WisprError:
-                pass
         port = handler.server.server_address[1]
         handler._respond(302, b'', None, {
             'Location': f'http://127.0.0.1:{port}/#recordings',
@@ -2292,85 +2233,42 @@ class Service:
             handler.json_error(403, 'Disconnect Wispr Flow from Orc on this computer.')
             return True
         self.wispr().disconnect()
-        return self.respond(handler, {
-            'wispr': self.wispr_status_dict(handler),
-            'sessions': self.list_sessions(refresh_wispr=False),
-        })
+        return self.respond(handler, {'wispr': self.wispr_status_dict(handler)})
 
-    def wispr_refresh(self, handler):
-        data = handler.read_json_object(1024)
-        if data is None:
-            data = {}
-        if 'force' in data and not isinstance(data.get('force'), bool):
-            handler.json_error(400, 'force must be true or false')
-            return True
-        force = data.get('force', True)
+    def wispr_call(self, handler, call):
+        """Run one Wispr Flow request, or answer with why it failed and return None."""
         if not self.allow_network():
-            handler.json_error(403, 'Wispr Flow refresh is unavailable in this preview.')
-            return True
+            handler.json_error(403, 'Wispr Flow is unavailable in this preview.')
+            return None
         try:
-            self.wispr().sync_index(force=force, allow_network=True)
+            return call(self.wispr())
         except wispr_module.NotSignedIn as error:
             handler.json_error(401, str(error))
-            return True
         except wispr_module.WisprError as error:
             handler.json_error(502, str(error))
-            return True
-        return self.respond(handler, {
-            'wispr': self.wispr_status_dict(handler),
-            'sessions': self.list_sessions(refresh_wispr=False),
-        })
+        return None
 
-    def wispr_hide(self, handler):
-        data = handler.read_json_object(4096)
-        if data is None:
-            handler.json_error(400, 'expected a JSON object')
+    def wispr_items(self, handler):
+        items = self.wispr_call(handler, lambda link: link.list_items())
+        if items is None:
             return True
-        wispr_client = self.wispr()
-        if data.get('restoreAll') is True:
-            wispr_client.restore_all()
-        else:
-            key = data.get('key')
-            hidden = data.get('hidden')
-            if not isinstance(key, str) or not isinstance(hidden, bool):
-                handler.json_error(400, 'expected {key, hidden} or {restoreAll: true}')
-                return True
-            target_key = key
-            local_meta = None
-            if SESSION_ID.match(key):
-                folder = self.session_folder(key)
-                if folder is not None:
-                    local_meta = read_json(folder / 'session.json')
-                    wmeta = (local_meta or {}).get('wispr')
-                    if isinstance(wmeta, dict) and isinstance(wmeta.get('key'), str):
-                        target_key = wmeta['key']
-            try:
-                wispr_client.set_hidden(target_key, hidden)
-            except wispr_module.WisprError as error:
-                handler.json_error(400, str(error))
-                return True
-            if hidden:
-                if local_meta is None:
-                    root = self.sessions_dir()
-                    if root.is_dir():
-                        for folder in root.iterdir():
-                            if folder.is_dir() and SESSION_ID.match(folder.name):
-                                cand = read_json(folder / 'session.json')
-                                if isinstance(cand, dict) and (cand.get('wispr') or {}).get('key') == target_key:
-                                    local_meta = cand
-                                    break
-                if isinstance(local_meta, dict):
-                    wispr_client.remember_hidden_metadata(
-                        target_key,
-                        kind='note' if local_meta.get('kind') == 'wispr-note' else 'meeting',
-                        title=str(local_meta.get('title') or 'Wispr Flow item'),
-                        started_at=local_meta.get('startedAt') if isinstance(local_meta.get('startedAt'), str) else None,
-                    )
-        return self.respond(handler, {
-            'wispr': self.wispr_status_dict(handler),
-            'sessions': self.list_sessions(refresh_wispr=False),
-            'hiddenItems': wispr_client.hidden_items(),
-        })
+        link = self.wispr()
+        hidden = link.hidden_keys()
+        return self.respond(handler, {'items': [{
+            'key': item['key'],
+            'kind': item['kind'],
+            'title': item['title'],
+            'startedAt': item.get('startedAt') or None,
+            'sessionId': None if item['key'] in hidden else link.saved_id(item['key'], self.sessions_dir()),
+        } for item in items]})
+
+    def wispr_import(self, handler):
+        data = handler.read_json_object(1024)
+        if data is None or not wispr_module.WISPR_KEY_RE.fullmatch(str(data.get('key'))):
+            handler.json_error(400, 'expected {key}')
+            return True
+        session_id = self.wispr_call(handler, lambda link: link.import_item(data['key'], self.sessions_dir()))
+        return True if session_id is None else self.respond(handler, {'id': session_id})
 
     def deactivate(self):
         with self._wispr_lock:

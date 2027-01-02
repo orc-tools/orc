@@ -72,8 +72,8 @@ export function vaultIcon(vault, size = 18, className = '') {
   return tileHtml({ key: vault.slug || vault.name, glyph: glyphOf(vault), letters: projectMonogram(vault.name), size, className });
 }
 
-/** The hue of a vault's folder: its tile's, or the one its name would get under a picture. */
-export const vaultIconHue = vault => glyphHue(glyphOf(vault), vault.slug || vault.name);
+/** The hue of a vault's folder: its picture's, or its tile's. A grey picture leaves it the one its name would get. */
+export const vaultIconHue = vault => (vault.work?.logo ? vault.work.hue : null) ?? glyphHue(glyphOf(vault), vault.slug || vault.name);
 
 // The icon as a folder's pocket wears it: its lines on the plastic, with no
 // tile of its own.

@@ -12,9 +12,19 @@ import { hasDesktopWindows, openInNewWindow, watchRun } from './desktop-windows.
 import { canCancelRun, isOrchestrationWorker, runPauseActions, stalledRun } from './run-presentation.js';
 import { changeRunPause, deleteRun, deleteRuns, openCancel, openCancelRuns } from './dialogs.js';
 import {
-  clearPriorityRoot, clearRunWarning, movePriorityRoot, priorityPosition, renderList, runSettleAction, setRunWarning, settleGroup, settleLinkedRun, toggleSettle,
+  actOnLinkedRun, clearPriorityRoot, clearRunWarning, linkedRunRow, movePriorityRoot, priorityPosition, renderList, runSettleAction, setRunWarning, settleGroup, toggleSettle,
 } from './filters.js';
+import { sidebarLaptops } from './linked-runs.js';
 import { offerUndo, refusedForGood } from './undo-history.js';
+
+const findRun = id => runs.find(run => run.id === id) || linkedRunRow(id);
+// Where the run opens in a window of its own, or null while its computer has no address.
+function windowHref(id) {
+  const linked = linkedRunRow(id);
+  if (!linked) return `#${encodeURIComponent(id)}`;
+  const href = sidebarLaptops().find(item => item.id === linked.owner)?.href;
+  return href ? new URL(`#${encodeURIComponent(linked.originalId)}`, href).href : null;
+}
 
 async function postJson(url, body) {
   try {
@@ -49,12 +59,11 @@ async function focusRun(id, action) {
 }
 
 function canDetachFromParent(id) {
-  const run = runs.find(r => r.id === id);
-  const meta = run?.meta || {};
+  const meta = findRun(id)?.meta || {};
   const parentId = meta.parentRunId;
   if (typeof parentId !== 'string' || !parentId || parentId === id) return false;
   if (isOrchestrationWorker(meta) || meta.orchestrationWorker) return false;
-  const parent = runs.find(r => r.id === parentId);
+  const parent = findRun(parentId);
   if (parent?.meta?.route === 'evals') return false;
   if (meta.route === 'local-review' && parent?.meta?.route === 'qa') return false;
   return true;
@@ -112,14 +121,13 @@ export function runActionItems(id) {
       ? { key: 'settle', label: 'Settle run', sub: 'Move it to the settled shelf' }
       : null;
   const watch = { key: 'watch', label: 'Watch', paletteLabel: 'Watch run' };
-  if (id.startsWith('@')) return [...(settleItem ? [settleItem, { separator: true }] : []), watch];
-  const run = runs.find(run => run.id === id);
+  const run = findRun(id);
   const meta = run?.meta || {};
   const readOnly = isReadOnlyRun(meta);
   const stalled = stalledRun(meta);
   const items = [
     ...(settleItem ? [settleItem, { separator: true }] : []),
-    ...(hasDesktopWindows() ? [{ key: 'new-window', label: 'Open in new window', paletteLabel: 'Open run in new window' }] : []),
+    ...(hasDesktopWindows() && windowHref(id) ? [{ key: 'new-window', label: 'Open in new window', paletteLabel: 'Open run in new window' }] : []),
     watch, { separator: true },
     ...(stalled && !readOnly ? [{
       key: 'unstick',
@@ -171,37 +179,46 @@ export function runActionItems(id) {
 // The write itself stays with the caller: WebKit only allows one that starts
 // inside the click.
 export function runActionCopy(id, key) {
-  if (key === 'copy-id') return ['run id', id];
-  if (key === 'copy-branch') return ['branch', runs.find(run => run.id === id)?.meta?.branch];
+  if (key === 'copy-id') return ['run id', linkedRunRow(id)?.originalId || id];
+  if (key === 'copy-branch') return ['branch', findRun(id)?.meta?.branch];
   return null;
 }
 
-// Does every non-copy action. Returns false for a key it does not know.
+// Does every non-copy action. Returns false for a key it does not know. Windows
+// and the priority order belong to this page. Anything that changes a linked
+// run happens on its own computer.
 export function runAction(id, key) {
-  if (key === 'new-window') openInNewWindow(`#${encodeURIComponent(id)}`);
+  if (key === 'new-window') openInNewWindow(windowHref(id));
   else if (key === 'watch') watchRun(id);
+  else if (key === 'priority-clear') clearPriorityRoot(id);
+  else if (key.startsWith('priority-')) {
+    const at = priorityPosition(id);
+    if (at) movePriorityRoot(id, { 'priority-top': 0, 'priority-up': at.index - 1, 'priority-down': at.index + 1 }[key]);
+  } else if (id.startsWith('@')) {
+    actOnLinkedRun(id, key === 'settle' ? { settle: 'settle' } : key === 'unsettle' ? { settle: 'undo' } : { action: key });
+  }
   else if (key === 'unstick') unstickRun(id);
   else if (key === 'rename') openRunRename(id);
   else if (key === 'deploy-setup') setUpDeploys(id);
   else if (key === 'continue-build') previewContinuation(id, runTitle(id));
   else if (key === 'group-runs') editBatch(id);
   else if (key === 'release-run') releaseRun(id, renderList);
-  else if (key === 'settle' || key === 'unsettle') {
-    if (id.startsWith('@')) settleLinkedRun(id, key === 'unsettle' ? 'undo' : 'settle');
-    else toggleSettle(id, { unsettle: key === 'unsettle' });
-  }
+  else if (key === 'settle' || key === 'unsettle') toggleSettle(id, { unsettle: key === 'unsettle' });
   else if (key === 'detach-parent') detachFromParent(id);
   else if (key === 'cancel') openCancel(id);
   else if (key === 'delete') deleteRun(id);
   else if (['pause', 'pause-until-idle', 'resume'].includes(key)) changeRunPause(id, key);
   else if (key === 'prioritise' || key === 'start') focusRun(id, key);
-  else if (key === 'priority-clear') clearPriorityRoot(id);
-  else if (key.startsWith('priority-')) {
-    const at = priorityPosition(id);
-    if (at) movePriorityRoot(id, { 'priority-top': 0, 'priority-up': at.index - 1, 'priority-down': at.index + 1 }[key]);
-  } else return false;
+  else return false;
   return true;
 }
+
+// An action picked from this run's row on another computer. The run can have
+// moved on since that row was drawn, so only what its menu offers here goes ahead.
+document.addEventListener('orc:arriving-action', ({ detail: { id, action: key } }) => {
+  if (runActionItems(id).some(item => item.key === key && !item.disabled)) runAction(id, key);
+  else toast('That action is no longer available for this run.', { tone: 'error' });
+});
 
 // The same for a group the user made in the sidebar: each action takes every
 // run in it that can still take it, and its label says how many that is.

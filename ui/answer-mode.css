@@ -17,6 +17,8 @@
 body.answer-mode-open main > :not(#run-terminal.terminal-staged, #run-terminal-scrim),
 body.answer-mode-open #run-diff,
 body.answer-mode-open :is(#gary, #gary-bubble) { visibility: hidden; }
+/* An open accordion forces its rows visible, even on a hidden page. */
+body.answer-mode-open :is(main, #run-diff) orc-accordion::part(panel) { visibility: hidden; }
 
 #answer-mode {
   position: fixed; inset: 0 0 0 var(--answer-mode-left, 0px); z-index: 60;
@@ -307,9 +309,9 @@ body.answer-mode-open #run-terminal.terminal-staged :is(#run-terminal-maximise, 
   background: color-mix(in srgb, var(--orange) 10%, var(--panel));
 }
 .am-invite-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px color-mix(in srgb, var(--orange) 22%, transparent); }
-.am-invite.is-minimized .am-invite-head { border-bottom-color: transparent; }
+:is(.am-invite.is-minimized .am-invite-head, .prr.is-minimized .prr-top) { border-bottom-color: transparent; }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-animations-off]) .am-invite-head { transition: border-color .2s; }
+  :root:not([data-animations-off]) :is(.am-invite-head, .prr-top) { transition: border-color .2s; }
 }
 .am-invite-head strong { font-size: 15px; color: var(--heading); }
 .am-invite-head strong + span { margin-left: auto; white-space: nowrap; font-size: 13px; color: var(--muted-strong); }
@@ -564,6 +566,9 @@ body.answer-mode-open #run-terminal.terminal-staged :is(#run-terminal-maximise, 
    that wraps starts under the heading's text rather than under the dot. */
 .prr-top:has(> .prr-head) { align-items: flex-start; }
 .prr-top:has(> .prr-head) .prr-dot { margin-top: 7px; }
+/* The arrow sits in the heading's first line without making it taller. */
+.prr-top:has(> .chat-card-fold) { padding-right: 10px; cursor: var(--orc-cursor-pointer, pointer); }
+.prr-top > .chat-card-fold { margin-block: -3px; }
 .prr-head { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
 .prr-top .prr-who { font-size: 13px; color: var(--muted-strong); }
 /* pr-round-card.js's WRAP_GAP: grows to push the author or the threads link to
@@ -884,6 +889,7 @@ textarea.am-other-input::placeholder, .am-ask textarea::placeholder { white-spac
 @media (max-width: 700px), (pointer: coarse) {
   /* The full touch target spends the head's own padding, so it stays as low. */
   .am-invite-head .chat-card-fold { min-width: 44px; min-height: 44px; margin-block: -6px; }
+  .prr-top > .chat-card-fold { min-width: 44px; min-height: 44px; margin-block: -11px; }
   .am-body {
     --am-editor-height: clamp(52px, calc(var(--phone-height, 100vh) * .4), 9em);
   }

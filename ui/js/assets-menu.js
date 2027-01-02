@@ -5,7 +5,7 @@
 // branch. Finder and the file are on the Mac that runs Orc, so a phone or a
 // linked laptop keeps the browser's own menu.
 
-import { $, announce, downloadFile, esc, runById, showToast, toast } from './core.js';
+import { $, announce, copyWithToast, downloadFile, esc, runById, showToast, toast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { checkoutPathOnDisk, revealInFileManagerLabel, revealInFinder } from './finder.js';
 import { downloadBlob } from './media-export.js';
@@ -208,13 +208,10 @@ assetMenu.addEventListener('click', event => {
   const index = event.target.closest('[data-row]')?.dataset.row;
   const row = index === undefined ? null : assetMenuTarget?.rows[index];
   if (!row) return;
-  // WebKit only allows a clipboard write that starts inside the click itself.
-  const copied = row.copy && navigator.clipboard.writeText(row.copy);
+  if (row.copy) copyWithToast(row.copy, row.copied);
   // A dialog takes focus itself; anything else hands it back to the row.
   closeAssetMenu({ refocus: !row.dialog });
-  if (copied) copied.then(() => toast(row.copied, { tone: 'success', description: row.copy }),
-    () => toast('Copy failed', { tone: 'error' }));
-  else new Promise(resolve => resolve(row.run())).catch(error => showToast(error.message));
+  if (!row.copy) new Promise(resolve => resolve(row.run())).catch(error => showToast(error.message));
 });
 
 bindContextMenu(assetMenu, closeAssetMenu);

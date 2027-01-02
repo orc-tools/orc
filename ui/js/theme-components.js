@@ -224,7 +224,7 @@ export function renderEmptyStateSlot(target, data = {}) {
   if (!target) return '';
   const stock = data?.message || 'Select a run';
   const paintStock = () => {
-    if (data.loading) target.innerHTML = loadingSceneHtml('run', stock);
+    if (data.loading) target.innerHTML = loadingSceneHtml(data.runId ? 'run' : '', stock);
     else target.textContent = stock;
     return target.outerHTML || '';
   };

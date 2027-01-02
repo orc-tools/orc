@@ -1,7 +1,7 @@
 // orc-ui: Sidebar context menu (#run-menu), for a run and for a group of them.
 
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { $, esc, toast } from './core.js';
+import { $, copyWithToast, esc } from './core.js';
 import { cancelRevealAlign } from './filters.js';
 import { groupAction, groupActionItems, runAction, runActionCopy, runActionItems } from './run-actions.js';
 
@@ -98,12 +98,9 @@ runMenu.addEventListener('click', event => {
   if (!item || item.getAttribute('aria-disabled') === 'true') return;
   const { copy: copyOf, act } = target;
   const copy = copyOf(item.dataset.key);
-  // WebKit only allows a clipboard write that starts inside the click itself
-  const copied = copy && navigator.clipboard.writeText(copy[1]);
+  if (copy) copyWithToast(copy[1], `Copied ${copy[0]}`);
   closeRunMenu({ refocus: true });
-  if (copied) copied.then(() => toast(`Copied ${copy[0]}`, { tone: 'success', description: copy[1] }),
-    () => toast('Copy failed', { tone: 'error' }));
-  else act(item.dataset.key);
+  if (!copy) act(item.dataset.key);
 });
 
 bindContextMenu(runMenu, closeRunMenu);

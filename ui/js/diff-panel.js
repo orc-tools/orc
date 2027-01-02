@@ -1,8 +1,8 @@
 import { chatMounted, turnVersionsFor } from './chat.js';
-import { bindSidePanelEnlarge, bindSidePanelNavigation, bindSidePanelSheetClose } from './panel-navigation.js';
+import { bindSidePanelEnlarge, bindSidePanelNavigation, bindSidePanelSheetClose, draftInChat } from './panel-navigation.js';
 export { revealDiffPanel } from './panel-navigation.js';
 import { DIFF_ICON, SIDE_PANEL_RESULT_SEEN_KEY, SIDE_PANEL_WIDTH_KEY, diffPanelBootHandled, diffPanelClampWidth, diffPanelMaxWidth,
-  boldInMessageBox, isLiveRun, isSidePanelTucked, registerDiffPanel, sidePanelAvailable, sidePanelSidebarWidth, storedSidePanelWidth, untuckSidePanel } from './diff-panel-state.js';
+  boldInMessageBox, isLiveRun, isSidePanelTucked, registerDiffPanel, sidePanelAvailable, sidePanelSidebarWidth, sidePanelWindowWidth, storedSidePanelWidth, untuckSidePanel } from './diff-panel-state.js';
 export { DIFF_ICON, answerTabShown, sidePanelAvailable } from './diff-panel-state.js';
 import { DIFF_PREVIEW_BYTES } from './text-preview.js';
 import { $, announce, esc, runById, runs, sessionActivity } from './core.js';
@@ -27,6 +27,7 @@ function diffHiddenFindCounts(root, pattern) {
 }
 import { openRunFile, filesPanelAvailable, hideFilesPanel, showFilesPanel } from './files-panel.js';
 import { onRunDiffFiles, runDiffFiles } from './assets-state.js';
+import { pluginSidePanels } from './plugin-run-tabs.js';
 import { hasDescription } from './run-results.js';
 import { shortcutMatches, shortcutsShareKey, hintedLabel, shortcutHint } from './shortcuts.js';
 import { emptyDiffReason } from './run-presentation.js';
@@ -149,6 +150,9 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     while (diffCache.size > DIFF_CACHE_MAX) diffCache.delete(diffCache.keys().next().value);
   }
   let chosenView = 'diff', picked = false;
+  // The package's tab on screen, such as a live preview. It follows the user to
+  // other runs that offer it, until they close the panel on it or pick another.
+  let keptView = null;
 
   // Maximized lays the panel over the chat. Not persisted, and dropped on a
   // run change or close: every run should open on its Chat.
@@ -242,10 +246,10 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
 
   const sidebarWidth = sidePanelSidebarWidth;
   function setWidth(px, persist = true) {
-    const width = diffPanelClampWidth(px, window.innerWidth, sidebarWidth(), MIN_WIDTH);
+    const width = diffPanelClampWidth(px, sidePanelWindowWidth(), sidebarWidth(), MIN_WIDTH);
     panel.style.setProperty('--run-diff-width', `${width}px`);
     handle.setAttribute('aria-valuenow', String(width));
-    handle.setAttribute('aria-valuemax', String(diffPanelMaxWidth(window.innerWidth, sidebarWidth(), MIN_WIDTH)));
+    handle.setAttribute('aria-valuemax', String(diffPanelMaxWidth(sidePanelWindowWidth(), sidebarWidth(), MIN_WIDTH)));
     if (persist) { try { localStorage.setItem(WIDTH_KEY, String(width)); } catch {} }
   }
 
@@ -340,7 +344,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (!open) {
       liftPanel({ top: rect.top, left: rect.left - shift, width: rect.width, height: rect.height });
     }
-    const inset = Math.max(0, window.innerWidth - (rect.right - shift));
+    const inset = Math.max(0, sidePanelWindowWidth() - (rect.right - shift));
     const out = `translateX(${rect.width + 2 * inset}px)`;
     const animation = panel.animate({ transform: [now ?? (open ? out : 'none'), open ? 'none' : out] }, { ...PANE_MOTION, fill: 'both' });
     const slide = panelSlide = { animation, open, runId: currentRun()?.id };
@@ -352,11 +356,22 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   }
   const panelSlides = () => !reducedMotion() && !panel.hidden && !panel.hasAttribute('data-holding') && !isSheet();
 
+  // A package's words land in Chat, so a panel lying over it makes way.
+  const pluginPanels = pluginSidePanels((run, text) => {
+    if (currentRun()?.id !== run.id || !draftInChat(run, text)) return false;
+    if (isSheet()) {
+      setOpen(false);
+      diffPanelSync();
+    } else if (maximized) setMaximized(false);
+    return true;
+  });
+
   function panelTabs(run) {
     return [
       { view: 'pr', label: 'Pull request', shown: !!run && hasDescription(run) },
       { view: 'diff', label: 'Diff', shown: true },
       { view: 'files', label: 'Files', shown: filesPanelAvailable() },
+      ...pluginPanels.sync(run),
     ];
   }
 
@@ -422,6 +437,14 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   function viewFor(run) {
     if (panelTabs(run).some(tab => tab.view === chosenView && tab.shown)) return chosenView;
     return 'diff';
+  }
+
+  // A package can find out late that a run has its tab, so this is asked on every pass.
+  function keepView(run) {
+    if (!keptView || picked || sheetQuery.matches || !sidePanelAvailable(run) || chosenView === keptView
+      || !panelTabs(run).some(tab => tab.view === keptView && tab.shown)) return;
+    chosenView = keptView;
+    diffPanelOpen = true;
   }
 
   function syncTabsFade() {
@@ -689,6 +712,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
       note('');
     }
     syncOpen(run);
+    keepView(run);
     const focused = document.activeElement;
     const tabs = panelTabs(run);
     const lostTabFocus = tabs.some(tab => !tab.shown && (
@@ -713,6 +737,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (moved) lastSidePanelDetail = '';
     if (!keepHeld) announcePanel();
     syncChip(run, tabs);
+    const pluginShown = pluginPanels.show(run, view);
     if (!show) {
       diffMod?.closeDiffJump?.(false);
       cancelLoad();
@@ -763,6 +788,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     }
     if (view === 'files') { showFilesPanel(run); return; }
     hideFilesPanel();
+    if (pluginShown) return;
     if (view === 'pr') { showPr(run); return; }
     const scope = scopeFor(run);
     syncVersionMenu(run, scope);
@@ -781,6 +807,8 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     if (!run || !tab || !tabStrip.contains(tab)) return;
     if (view === 'files' && sourcePath) openRunFile(run.id, sourcePath);
     sourcePath = null;
+    if (tab.dataset.plugin !== undefined) keptView = view;
+    else if (chosenView === keptView) keptView = null;
     chosenView = view;
     picked = true;
     revealedTabKey = null;
@@ -795,6 +823,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
     syncOpen(run);
     untuckSidePanel();
     diffPanelOpen = open;
+    if (!open && chosenView === keptView) keptView = null;
     if (!open) pendingPanelFocus = false;
     sourcePath = null;
     openByRun.set(run.id, open);
@@ -1013,6 +1042,7 @@ function panelTabsHaveEndFade({ scrollWidth, clientWidth, scrollLeft }) {
   window.addEventListener('hashchange', syncOnAutoEvent);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) diffPanelSync(); });
   window.addEventListener('orc-files-provider-changed', () => diffPanelSync());
+  window.addEventListener('orc-run-tabs-changed', () => diffPanelSync());
   // The Assets tab appears once the run's diff is read.
   onRunDiffFiles(runId => { if (currentRun()?.id === runId) diffPanelSync(); });
 

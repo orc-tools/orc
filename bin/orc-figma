@@ -2,7 +2,7 @@
 """Keep a run's Figma frames and check the built page against them.
 
   orc-figma record --run-dir <run> --url <figma link>
-                   [--metadata <file>] [--image <file>] [--frame-comments <file> ... | --comments <file> ...]
+                   [--metadata <file>] [--code <file> ...] [--image <file>] [--frame-comments <file> ... | --comments <file> ...]
   orc-figma check --run-dir <run> --frame <link|node id> --page <url> --map <map.json>
                   [--viewport <width>x<height>] [--wait-for <css>] [--storage-state <file>]
   orc-figma judge --run-dir <run> --frame <link|node id> --layer <node id> --note <text> [--impact]
@@ -18,11 +18,14 @@ record keeps what Figma's tools told the agent about a frame. Its layers come
 from Figma's get_metadata answer in the run's turn log, and its picture from
 download_assets' or get_screenshot's, so the numbers are Figma's own;
 --metadata and --image are for an agent whose answers Orc cannot read (the
-frame is then marked as supplied by the agent). The frames beside it come from
-get_metadata's answer for the page, with a picture for each one download_assets
-named. Pass Figma's get_comments JSON once per page, in order: --frame-comments
-for threads Figma found overlapping this frame, or --comments for a whole file
-to filter by layer. Without a complete export the check cannot pass.
+frame is then marked as supplied by the agent). How the layers look comes from
+get_design_context's answers about the frame or parts of it, or from --code; the
+Design tab sets it beside the build, and "unread" names the layers with none. The
+frames beside it come from get_metadata's answer for the page, with a picture for
+each one download_assets named. Pass Figma's get_comments JSON once per page, in
+order: --frame-comments for threads Figma found overlapping this frame, or
+--comments for a whole file to filter by layer. Without a complete export the
+check cannot pass.
 
 check opens the page, measures the elements the map matches to the frame's
 layers and compares each gap, padding and size with Figma's: one is off when it
@@ -62,7 +65,7 @@ sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
 import run_checks  # noqa: E402
-from figma import figma_design as design  # noqa: E402
+from figma import figma_design as design, figma_looks as looks, figma_match as match  # noqa: E402
 
 
 def run_dir(value):
@@ -148,7 +151,7 @@ def forget_measurement(folder, slug):
     Measuring this frame again says nothing about a regression elsewhere."""
     base = design.folder(folder, slug)
     had_check = (base / "check.json").is_file()
-    for name in ("check.json", "measured.json", "boxes.json", "built.png"):
+    for name in ("check.json", "measured.json", "boxes.json", "built.png", match.FILE):
         (base / name).unlink(missing_ok=True)
     if had_check:
         notes = design.judged(folder, slug)
@@ -221,13 +224,14 @@ def record(args):
     design.write_json(base / "frame.json", {
         "url": link["url"], "fileKey": link["fileKey"], "nodeId": node, "fileName": link["fileName"],
         "name": frame["name"], "width": frame["width"], "height": frame["height"], "layers": frame,
-        "source": source, "readAt": design.now(), "commentsIssue": issue})
+        "source": source, "outline": design.OUTLINE, "readAt": design.now(), "commentsIssue": issue})
+    seen = looks.keep(folder, slug, [pathlib.Path(path).read_text(encoding="utf-8") for path in args.code or []])
     sign_in = design.folder(folder) / design.SIGN_IN
     if sign_in.is_file():
         design.write_json(sign_in, {"cleared": True, "at": design.now()})
     status, detail = report(folder, slug)
     print(json.dumps({"ok": True, "frame": slug, "name": frame["name"], "layers": design.count_layers(frame),
-                      "source": source, "picture": picture.is_file(), "nearby": len(nearby),
+                      "source": source, "picture": picture.is_file(), "nearby": len(nearby), "unread": looks.unread({"layers": frame}, seen),
                       "openComments": len(design.open_comments(folder, slug)), "check": status, "detail": detail}))
 
 
@@ -263,7 +267,9 @@ def check(args):
         raise design.FigmaError("The map's root is %s, but this frame is layer %s." % (root, tree["id"]))
     if not layers.get(tree["id"]):
         raise design.FigmaError("The map's layers must name the frame's own element, layer %s." % tree["id"])
-    unknown = sorted(key for key in layers if not design.find_layer(tree, key))
+    # The code can have been read since the frame was, and it names what is inside an instance.
+    known = looks.layers_of(frame, looks.keep(folder, slug))
+    unknown = sorted(key for key in layers if key not in known)
     if unknown:
         raise design.FigmaError("The map names layers this frame does not have: %s." % ", ".join(unknown))
     viewport = args.viewport or "%dx%d" % (round(frame.get("width") or 1280), max(round(frame.get("height") or 800), 400))
@@ -363,6 +369,7 @@ def main(argv=None):
     one.add_argument("--run-dir", required=True)
     one.add_argument("--url", required=True)
     one.add_argument("--metadata")
+    one.add_argument("--code", action="append", help="get_design_context for the frame or a part of it, once per answer")
     one.add_argument("--image")
     comments = one.add_mutually_exclusive_group()
     comments.add_argument("--frame-comments", action="append", help="get_comments for this frame, once per page in order")

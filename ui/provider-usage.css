@@ -1,3 +1,26 @@
+/* Gary and Sheila kick the empty battery back and forth. The last of the
+   40 frames doubles as the still when character motion is off. */
+.usage-sulk {
+  display: block; width: min(200px, 100%); aspect-ratio: 100 / 48; margin-inline: auto;
+  overflow: hidden; pointer-events: none; user-select: none;
+}
+.usage-sulk img {
+  display: block; width: 4000%; max-width: none; height: auto; image-rendering: pixelated;
+  transform: translateX(-97.5%); animation: 3.9s steps(39);
+}
+@keyframes usage-sulk { from { transform: translateX(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-fun-mode="basics"], [data-animations-off]) :is(.chat-row-launch, .toast) .usage-sulk img { animation-name: usage-sulk; }
+}
+.chat-row-launch .usage-sulk { margin-bottom: 12px; }
+.chat-row-launch .usage-sulk + p { text-wrap: pretty; }
+@container (min-width: 680px) {
+  .chat-row-launch orc-callout:has(> .usage-sulk)::part(callout) {
+    display: grid; grid-template-columns: minmax(0, 1fr) 200px; column-gap: 20px;
+  }
+  .chat-row-launch .usage-sulk { grid-column: 2; grid-row: 1 / span 3; align-self: center; margin-bottom: 0; }
+}
+
 /* Settings → Account: what a login has left, inside its card. settings.css
    lays the card out; these are the figures in it. */
 .login-meter { --usage-bar: var(--green); display: grid; gap: 5px; min-width: 0; font-size: 12.5px; }

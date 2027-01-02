@@ -40,11 +40,11 @@ ELSEWHERE = frozenset(("node_modules", "vendor", "vendored", "third_party", "dis
                        "snapshots", "before", "mockup", "mockups", "pods", "venv", "site-packages"))
 
 
-def _words(path) -> str:
+def words(path) -> str:
     return re.sub(r"[-_./@]+", " ", str(path))
 
 
-def _elsewhere(relative) -> bool:
+def elsewhere(relative) -> bool:
     return any(part.startswith(".") and part != ".github" or part.lower() in ELSEWHERE for part in Path(relative).parts[:-1])
 
 
@@ -71,12 +71,12 @@ def _git(project, *args) -> str:
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
 
 
-def _images(project) -> list[str]:
-    """Every image file of the project, by its path in it, as Git knows them,
-    or as a short walk finds them in a folder that is not a repository."""
-    suffixes = tuple(PICTURE_TYPES)
+def files(project, suffixes) -> list[str]:
+    """Every file of the project whose name ends in one of ``suffixes``, by its
+    path in it, as Git knows them, or as a short walk finds them in a folder
+    that is not a repository."""
     listed = _git(project, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                  *("*%s" % suffix for suffix in suffixes))
+                  *(":(icase)*%s" % suffix for suffix in suffixes))
     if listed:
         return [name for name in listed.split("\0") if name][:WALK_MAX]
     found, seen = [], 0
@@ -84,7 +84,7 @@ def _images(project) -> list[str]:
         folders[:] = sorted(name for name in folders if not name.startswith(".") and name.lower() not in ELSEWHERE)
         for name in sorted(names):
             seen += 1
-            if name.lower().endswith(suffixes):
+            if name.lower().endswith(tuple(suffixes)):
                 found.append(os.path.relpath(os.path.join(folder, name), project))
         if seen > WALK_MAX:
             break
@@ -92,7 +92,7 @@ def _images(project) -> list[str]:
 
 
 def _title(path) -> str:
-    text = re.sub(r"\s+", " ", _words(Path(path).stem)).strip()
+    text = re.sub(r"\s+", " ", words(Path(path).stem)).strip()
     return text[:1].upper() + text[1:80]
 
 
@@ -144,10 +144,10 @@ def _link(link) -> str:
     """A web page as it goes past: its site, and the name at the end of its address."""
     parts = urlsplit(link)
     last = re.sub(r"[-_]?[0-9a-f]{12,}$", "", unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]))
-    return " · ".join(filter(None, ((parts.hostname or "").removeprefix("www."), _words(last).strip())))
+    return " · ".join(filter(None, ((parts.hostname or "").removeprefix("www."), words(last).strip())))
 
 
-def _pictures(project, readme, images) -> list[dict]:
+def pictures(project, readme) -> list[dict]:
     """A repo's own pictures: the ones its README shows first, then its screenshots."""
     found = []
     chosen = []
@@ -156,10 +156,10 @@ def _pictures(project, readme, images) -> list[dict]:
             path = pr_body_images.local_image_path(source, Path("README.md"))
         except ValueError:
             continue
-        if path and not path.is_absolute() and not DECORATION.search(_words("%s %s" % (path, alt))):
+        if path and not path.is_absolute() and not DECORATION.search(words("%s %s" % (path, alt))):
             chosen.append((str(path), alt))
-    ranked = sorted((name for name in images if not _elsewhere(name) and not DECORATION.search(_words(name))),
-                    key=lambda name: (not SHOT.search(_words(name)), len(Path(name).parts), name))
+    ranked = sorted((name for name in files(project, PICTURE_TYPES) if not elsewhere(name) and not DECORATION.search(words(name))),
+                    key=lambda name: (not SHOT.search(words(name)), len(Path(name).parts), name))
     for name, alt in chosen + [(name, "") for name in ranked]:
         path = os.path.join(project, name)
         if os.path.splitext(name)[1].lower() in PICTURE_TYPES and not _narrow(path):
@@ -209,18 +209,26 @@ class References:
 
     def read(self, repos, runs, links) -> dict:
         """``runs`` are {title, folder} newest first. No path is in the answer."""
-        pictures, kinds = [_run_shots(runs)], [("run", [run["title"] for run in runs]), ("link", [_link(link) for link in links])]
+        shown, kinds = [_run_shots(runs)], [("run", [run["title"] for run in runs]), ("link", [_link(link) for link in links])]
         for repo in repos:
             repo = os.path.realpath(os.path.expanduser(repo))
             readme = project_preview.preview(repo)["readme"] if os.path.isdir(repo) else ""
-            pictures.append(_pictures(repo, readme, _images(repo)))
+            shown.append(pictures(repo, readme))
             kinds += _words_of(repo, readme)
-        found = _shared(pictures, PICTURES_MAX)
+        found = _shared(shown, PICTURES_MAX)
         with self._lock:
             now = self._clock()
             self._kept = {key: row for key, row in self._kept.items() if now - row[0] < KEPT_SECONDS}
             self._kept.update((row["id"], (now, row["path"])) for row in found)
         return {"pictures": [{key: row[key] for key in ("id", "label", "from")} for row in found], "words": _in_turn(kinds)}
+
+    def keep(self, project, path) -> str:
+        """The id of one picture of ``project``, to ask for as if a list named it."""
+        full = os.path.realpath(os.path.join(project, path))
+        identifier = hashlib.sha256(full.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+        with self._lock:
+            self._kept[identifier] = (self._clock(), full)
+        return identifier
 
     def picture(self, identifier) -> tuple[bytes, str]:
         """One listed picture. Only a file a list named is ever read."""

@@ -21,7 +21,7 @@ NoMethodError (undefined method 'title' for nil:NilClass):
 
 const actions = new WeakMap();
 
-function writable(prompt) {
+export function writable(prompt) {
   return prompt?.getClientRects().length && getComputedStyle(prompt).visibility === 'visible'
     && !prompt.disabled && !prompt.readOnly && !prompt.closest('[inert]');
 }

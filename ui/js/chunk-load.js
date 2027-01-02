@@ -1,10 +1,10 @@
-import { $, esc, showToast, toast } from './core.js';
+import { esc, showToast, toast } from './core.js';
 
 const MODULE_IMPORT_ERROR_RE =
   /importing a module script failed|failed to fetch dynamically imported module|error loading dynamically imported module/i;
 
 let uiBuildStale = false;
-let appStaleBannerTimer = 0;
+let appStaleTimer = 0;
 let reloadArmed = false;
 
 function readHeader(headers, name) {
@@ -17,13 +17,13 @@ function readHeader(headers, name) {
   return '';
 }
 
-function revealStaleBanner() {
-  if (appStaleBannerTimer) {
-    clearTimeout(appStaleBannerTimer);
-    appStaleBannerTimer = 0;
+// rail-about.js reads this and badges the Orc icon with Reload.
+function offerReload() {
+  if (appStaleTimer) {
+    clearTimeout(appStaleTimer);
+    appStaleTimer = 0;
   }
-  const banner = $('ui-stale');
-  if (banner) banner.hidden = false;
+  document.documentElement.setAttribute('data-ui-stale', '');
 }
 
 // Orc updates itself only once nobody is using it, so a browser tab left on
@@ -62,23 +62,19 @@ export function observeServerBuild(headers, { isApp = false, revealDelayMs = 500
   if (!changed) return false;
   uiBuildStale = true;
   if (!isApp) {
-    revealStaleBanner();
+    offerReload();
     reloadWhenUnused();
-  } else if (!appStaleBannerTimer) {
-    // Orc.app reloads when its SSE stream reconnects; only show the banner if
-    // that reload did not happen within a few seconds.
-    appStaleBannerTimer = setTimeout(() => {
-      appStaleBannerTimer = 0;
-      const banner = $('ui-stale');
-      if (banner) banner.hidden = false;
-    }, revealDelayMs);
+  } else if (!appStaleTimer) {
+    // Orc.app reloads when its SSE stream reconnects; only offer Reload if
+    // that did not happen within a few seconds.
+    appStaleTimer = setTimeout(offerReload, revealDelayMs);
   }
   return true;
 }
 
 export async function probeServerBuild({ fetchImpl = fetch } = {}) {
   if (uiBuildStale) {
-    revealStaleBanner();
+    offerReload();
     return 'stale';
   }
   let res;
@@ -99,7 +95,7 @@ export function reportChunkLoadError(error, { label = 'this view', launched = ''
   }
   return probeServerBuild().then(state => {
     if (state === 'stale') {
-      revealStaleBanner();
+      offerReload();
       toast(`Reload to open ${label}`, {
         tone: 'error',
         description: launched

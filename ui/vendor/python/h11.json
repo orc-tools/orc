@@ -1,0 +1,9 @@
+{
+  "module": "h11",
+  "wheel": "h11-0.16.0-py3-none-any.whl",
+  "wheelSha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+  "requires": [],
+  "bytes": 35386,
+  "sha256": "f7d92cb471b0cd933dd10dc7b8f6829caf5fd6d50832b3dd413f616ef697e677",
+  "licenseSha256": "c2f2c3dd410956dbc8a7e8bd1a546ab7234ca578b5af8cda87c5538437da7ceb"
+}

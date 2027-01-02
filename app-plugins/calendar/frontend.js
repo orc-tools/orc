@@ -1,11 +1,14 @@
-import { $, CHAT_KEY, announce, esc, externalizeLinks, fileUrl, runs } from '/js/core.js';
+import { $, CHAT_KEY, announce, esc, externalizeLinks, fileUrl, runById, runState, runs, runsLoaded, stateWantText } from '/js/core.js';
+import { runProject, runProjectPath } from '/js/filters.js';
 import { loadingSceneHtml } from '/js/loading-scene.js';
 import { stripFrontMatter } from '/js/markdown-render.js';
 import { outsideMarkdownHtml } from '/js/user-markdown.js';
 import { CALENDAR_GLYPH, connectForm, connectSteps, mountConnections } from './connections.js';
 import {
-  addDays, dayDiff, dayKey, fmt, longDayFmt, minutesOf, parseLocalDate, sameDay, startOfDay, timeFmt, timeRange,
+  addDays, dayDiff, dayKey, fmt, longDayFmt, minutesOf, minutesText, parseLocalDate, sameDay, startOfDay, timeFmt, timeRange,
 } from './dates.js';
+import { aheadHtml, DAYS_AHEAD, daySkeleton, drawRows, leadHtml, orderRows, weekHtml } from './day-view.js';
+import { allDayOn, dayOrder, layoutColumns, segmentsOn, timedOn } from './layout.js';
 import { meetingsChanged, watchMeetings } from './meeting-quiet.js';
 import { secretStoreName } from '/js/platform.js';
 
@@ -17,16 +20,16 @@ const POLL_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
 const MONTH_CELL_EVENTS = 3;
 const CACHE_LIMIT = 8;
-const VIEW_KEY = 'orc.calendar.view';
+// Named anew when Day became the first view, so a Week kept from before does not hide it.
+const VIEW_KEY = 'orc.calendar.opens';
 const HIDDEN_KEY = 'orc.calendar.hidden';
 // One colour per slot, matching the .cal-tone-N rules in calendar.css.
 const TONES = 6;
 const VIEWS = ['day', 'week', 'month'];
 const VIEW_LABELS = { day: 'Day', week: 'Week', month: 'Month' };
-const PHONE_QUERY = '(max-width: 639px)';
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
-const RESPONSE_LABELS = { accepted: 'Accepted', tentative: 'Tentative', 'needs-action': 'Not responded', declined: 'Declined' };
-const MARKERS = { tentative: 'Tentative', 'needs-action': 'Not responded', declined: 'Declined' };
+const RESPONSE_LABELS = { accepted: 'Accepted', tentative: 'Tentative', 'needs-action': 'Not answered', declined: 'Declined' };
+const MARKERS = { tentative: 'Tentative', 'needs-action': 'Not answered', declined: 'Declined' };
 const DESC_PREVIEW_LINES = 6;
 const DESC_PREVIEW_CHARS = 360;
 // Half the server's meeting_prep.TEXT_LIMITS; the start of an invite is enough to search with.
@@ -44,7 +47,6 @@ const JOIN_HOSTS = [
 const ICON = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const PREV_ICON = `<svg ${ICON}><path d="m14.5 6-6 6 6 6"/></svg>`;
 const NEXT_ICON = `<svg ${ICON}><path d="m9.5 6 6 6-6 6"/></svg>`;
-const REFRESH_ICON = `<svg ${ICON}><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>`;
 const MORE_ICON = `<svg ${ICON}><circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/></svg>`;
 const CLOSE_ICON = `<svg ${ICON}><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const CLOCK_ICON = `<svg ${ICON}><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`;
@@ -68,11 +70,13 @@ let nowTimer = 0;
 let scrollPending = true;
 let styleReady = false;
 let renderedDay = '';
+// The date `anchor` was today on, so it can move on overnight; empty on any other day.
+let followedDay = '';
 let openerKey = '';
 let shownEvent = null;
+// The Day view's solid block: the meeting on now or the next one.
+let nextEvent = null;
 let shownSignature = '';
-let prepSignature = '';
-let prepPhase = '';
 let menuSignature = '';
 let pluginSignal;
 const cache = new Map();
@@ -82,6 +86,12 @@ const tones = new Map();
 const launches = new Map();
 // A meeting to open once the range on screen has loaded (Show in Calendar).
 let pendingMeeting = '';
+// Each Join + Granola press under way or refused, by event id: { busy, error }.
+const joins = new Map();
+// How each flashcard on screen was last seen, by meeting key, so only a change is announced.
+const prepPhases = new Map();
+// waiting-runs.js, once the Day view has asked for it.
+let waitingRows = null;
 // Rendered flashcards by run and answer version, so a refresh does not refetch them.
 const cards = new Map();
 const hiddenCalendars = loadHidden();
@@ -105,6 +115,7 @@ const hourFmt = fmt({ hour: 'numeric', minute: '2-digit' });
 const dowFmt = fmt({ weekday: 'short' });
 const monthTitleFmt = fmt({ month: 'long', year: 'numeric' });
 const dayTitleFmt = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const sameYear = day => day.getFullYear() === new Date().getFullYear();
 const shortMonthFmt = fmt({ day: 'numeric', month: 'short' });
 const rangeFmt = fmt({ day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -121,9 +132,9 @@ function startOfWeek(d) {
   return addDays(d, -((d.getDay() - weekStartDay() + 7) % 7));
 }
 
+// The days drawn. The Day view shows its whole week beside the day.
 function visibleDays() {
-  if (view === 'day') return [anchor];
-  if (view === 'week') {
+  if (view !== 'month') {
     const start = startOfWeek(anchor);
     return Array.from({ length: 7 }, (_, i) => addDays(start, i));
   }
@@ -134,8 +145,11 @@ function visibleDays() {
   return Array.from({ length: weeks * 7 }, (_, i) => addDays(start, i));
 }
 
-function rangeOf(days) {
-  return { start: days[0], end: addDays(days[days.length - 1], 1) };
+// The days read. Day lists the days after its own, which can be next week's, and
+// Week reads the same so switching between them never waits.
+function readRange() {
+  const days = visibleDays();
+  return { start: days[0], end: addDays(days[days.length - 1], view === 'month' ? 1 : 1 + DAYS_AHEAD) };
 }
 
 function safeUrl(value) {
@@ -181,9 +195,13 @@ function normalise(raw) {
   };
 }
 
+function rangeKey() {
+  const { start, end } = readRange();
+  return `${start.toISOString()}|${end.toISOString()}`;
+}
+
 function eventsToShow() {
-  const { start, end } = rangeOf(visibleDays());
-  const events = cache.get(`${start.toISOString()}|${end.toISOString()}`) || latestEvents;
+  const events = cache.get(rangeKey()) || latestEvents;
   return hiddenCalendars.size ? events.filter(event => !hiddenCalendars.has(event.calendarId)) : events;
 }
 
@@ -217,59 +235,6 @@ function eventClasses(event, now) {
   ].filter(Boolean).join(' ');
 }
 
-function allDayOn(events, day) {
-  return events.filter(event => event.allDay && event.start <= day && event.end > day);
-}
-
-function timedOn(events, day) {
-  const dayStart = day.getTime();
-  const dayEnd = addDays(day, 1).getTime();
-  return events.filter(event => {
-    if (event.allDay) return false;
-    const start = event.start.getTime();
-    const end = event.end.getTime();
-    return start < dayEnd && (end > dayStart || (end === start && start >= dayStart));
-  }).sort((a, b) => a.start - b.start || b.end - a.end);
-}
-
-function segmentsOn(events, day) {
-  const dayStart = day.getTime();
-  const dayEnd = addDays(day, 1).getTime();
-  return timedOn(events, day).map(event => {
-    const startMin = event.start.getTime() > dayStart ? minutesOf(event.start) : 0;
-    const endMin = event.end.getTime() < dayEnd ? minutesOf(event.end) : 24 * 60;
-    return { event, startMin, endMin: Math.max(endMin, startMin), col: 0, cols: 1 };
-  });
-}
-
-function layoutColumns(segments) {
-  let cluster = [];
-  let columns = [];
-  let clusterEnd = -1;
-  const flush = () => {
-    for (const segment of cluster) segment.cols = columns.length;
-    cluster = [];
-    columns = [];
-    clusterEnd = -1;
-  };
-  for (const segment of segments) {
-    const visualEnd = Math.max(segment.endMin, segment.startMin + MIN_EVENT_MINUTES);
-    if (cluster.length && segment.startMin >= clusterEnd) flush();
-    let col = columns.findIndex(end => end <= segment.startMin);
-    if (col === -1) {
-      col = columns.length;
-      columns.push(visualEnd);
-    } else {
-      columns[col] = visualEnd;
-    }
-    segment.col = col;
-    cluster.push(segment);
-    clusterEnd = Math.max(clusterEnd, visualEnd);
-  }
-  flush();
-  return segments;
-}
-
 function timedBlock(segment, day, now) {
   const { event, startMin, endMin, col, cols } = segment;
   const top = (startMin * HOUR_PX) / 60;
@@ -297,22 +262,22 @@ function timeZoneName(day) {
 
 function timeGrid(days, events, now) {
   const today = startOfDay(now);
-  const { start, end } = rangeOf(days);
+  const start = days[0];
+  const end = addDays(days[days.length - 1], 1);
   const allDay = events.filter(event => event.allDay && event.start < end && event.end > start)
     .sort((a, b) => a.start - b.start || b.end - a.end);
   const heads = days.map(day => {
     const isToday = sameDay(day, today);
     const inner = `<span class="cal-dow">${esc(dowFmt.format(day))}</span><span class="cal-dom">${day.getDate()}</span>`;
     const label = `${longDayFmt.format(day)}${isToday ? ', today' : ''}`;
-    return `<div class="cal-dayhead${isToday ? ' is-today' : ''}${day < today ? ' is-past' : ''}" data-date="${dayKey(day)}">${view === 'week'
-      ? `<button type="button" class="cal-dayhead-btn" data-goto-day="${dayKey(day)}" data-focus-key="head:${dayKey(day)}" aria-label="${esc(label)}, open day view"${isToday ? ' aria-current="date"' : ''}>${inner}</button>`
-      : `<div class="cal-dayhead-btn" role="presentation"${isToday ? ' aria-current="date"' : ''}><span class="sr-only">${esc(label)}</span><span aria-hidden="true">${inner}</span></div>`}</div>`;
+    return `<div class="cal-dayhead${isToday ? ' is-today' : ''}${day < today ? ' is-past' : ''}" data-date="${dayKey(day)}">
+      <button type="button" class="cal-dayhead-btn" data-goto-day="${dayKey(day)}" data-focus-key="head:${dayKey(day)}" aria-label="${esc(label)}, open day view"${isToday ? ' aria-current="date"' : ''}>${inner}</button></div>`;
   }).join('');
   const hours = Array.from({ length: 24 }, (_, hour) => hour
     ? `<span class="cal-hour" style="top:${hour * HOUR_PX}px">${esc(hourFmt.format(new Date(2000, 0, 1, hour)))}</span>` : '').join('');
   const columns = days.map(day => {
     const isToday = sameDay(day, today);
-    const blocks = layoutColumns(segmentsOn(events, day)).map(segment => timedBlock(segment, day, now)).join('');
+    const blocks = layoutColumns(segmentsOn(events, day), MIN_EVENT_MINUTES).map(segment => timedBlock(segment, day, now)).join('');
     const nowLine = isToday ? `<div class="cal-now" style="top:${(minutesOf(now) * HOUR_PX) / 60}px" aria-hidden="true"></div>` : '';
     return `<div class="cal-col${isToday ? ' is-today' : ''}" data-date="${dayKey(day)}" role="group" aria-label="${esc(longDayFmt.format(day))}">${blocks}${nowLine}</div>`;
   }).join('');
@@ -358,7 +323,7 @@ function title() {
   if (!snapshot?.connected) return 'Calendar';
   const days = visibleDays();
   if (view === 'month') return monthTitleFmt.format(anchor);
-  if (view === 'day') return dayTitleFmt.format(anchor);
+  if (view === 'day') return (sameYear(anchor) ? longDayFmt : dayTitleFmt).format(anchor);
   const last = days[days.length - 1];
   try {
     return rangeFmt.formatRange(days[0], last);
@@ -383,7 +348,7 @@ function connectPanel(canConnect) {
 function renderHeader() {
   const connected = !!snapshot?.connected;
   $('calendar-title').textContent = title();
-  for (const id of ['calendar-today', 'calendar-step', 'calendar-views', 'calendar-refresh', 'calendar-meta']) $(id).hidden = !connected;
+  for (const id of ['calendar-today', 'calendar-step', 'calendar-views']) $(id).hidden = !connected;
   $('calendar-tools').hidden = false;
   renderMenu(calendarsOf());
   if (!connected) return;
@@ -394,14 +359,7 @@ function renderHeader() {
   $('calendar-next').title = `Next ${unit} (J or →)`;
   const views = $('calendar-views');
   if (views.value !== view) views.value = view;
-  const calendars = calendarsOf();
-  // The oldest copy, so "Updated" never claims more than every calendar shows.
-  const fetched = calendars.map(calendar => new Date(calendar.fetchedAt || NaN).getTime()).filter(Number.isFinite);
-  $('calendar-meta').textContent = [
-    calendars.length === 1 ? calendars[0].name : '',
-    fetched.length ? `Updated ${timeFmt.format(new Date(Math.min(...fetched)))}` : '',
-  ].filter(Boolean).join(' · ');
-  renderLegend(calendars);
+  renderLegend(calendarsOf());
 }
 
 function renderLegend(calendars) {
@@ -420,6 +378,16 @@ function renderLegend(calendars) {
 }
 
 function renderMenu(calendars) {
+  drawMenu(calendars);
+  // The oldest copy, so "Updated" never claims more than every calendar shows.
+  const fetched = calendars.map(calendar => new Date(calendar.fetchedAt || NaN).getTime()).filter(Number.isFinite);
+  $('calendar-meta').textContent = [
+    calendars.length === 1 ? calendars[0].name : `${calendars.length} calendars`,
+    fetched.length ? `Updated ${timeFmt.format(new Date(Math.min(...fetched)))}` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+function drawMenu(calendars) {
   const canConnect = snapshot?.canConnect === true;
   const signature = JSON.stringify([canConnect, calendars.length, calendars.map(calendar => [calendar.id, calendar.name])]);
   if (signature === menuSignature) return;
@@ -428,7 +396,7 @@ function renderMenu(calendars) {
   const menu = $('calendar-menu');
   // Items must stay direct children: the menu styles and counts only what its default slot holds.
   for (const item of menu.querySelectorAll(':scope > :not([slot="trigger"])')) item.remove();
-  menu.insertAdjacentHTML('beforeend', `<p class="cal-menu-name" role="presentation">${esc(single ? calendars[0].name : `${calendars.length} calendars`)}</p>
+  menu.insertAdjacentHTML('beforeend', `<p id="calendar-meta" class="cal-menu-name" role="presentation"></p>
     <button type="button" role="menuitem" data-calendar-action="refresh">Refresh now</button>
     <button type="button" role="menuitem" data-calendar-action="settings">Calendar settings</button>
     ${canConnect ? `<button type="button" role="menuitem" data-calendar-action="add">Add calendar…</button>
@@ -440,6 +408,13 @@ function renderStatus() {
   const message = fetchError || calendarsOf().map(calendar => calendar.error).filter(Boolean).join(' ');
   callout.hidden = !message;
   callout.textContent = message;
+  if (!message) return;
+  const again = document.createElement('button');
+  again.type = 'button';
+  again.className = 'cal-link';
+  again.textContent = 'Try again';
+  again.addEventListener('click', fetchCalendar);
+  callout.append(' ', again);
 }
 
 function scrollTarget(days, now) {
@@ -456,12 +431,14 @@ function renderBody() {
     const canConnect = snapshot.canConnect !== false;
     const mode = `connect:${canConnect}`;
     if (body.dataset.mode !== mode) {
+      placeLegend(false);
       body.innerHTML = connectPanel(canConnect);
       body.dataset.mode = mode;
       $('calendar-connect-form')?.addEventListener('submit', onConnect);
     }
     return;
   }
+  if (movedToToday()) return;
   const focused = body.contains(document.activeElement) ? document.activeElement.closest('[data-focus-key]')?.dataset.focusKey : '';
   const scroll = $('calendar-scroll');
   const keepScroll = scroll && !scrollPending ? scroll.scrollTop : null;
@@ -471,7 +448,11 @@ function renderBody() {
   const events = eventsToShow();
   eventsById.clear();
   for (const event of events) eventsById.set(event.id, event);
-  body.innerHTML = view === 'month' ? monthGrid(days, events, now) : timeGrid(days, events, now);
+  if (view === 'day') renderDay(days, events, now);
+  else {
+    placeLegend(false);
+    body.innerHTML = view === 'month' ? monthGrid(days, events, now) : timeGrid(days, events, now);
+  }
   body.dataset.mode = view;
   renderedDay = dayKey(now);
   const nextScroll = $('calendar-scroll');
@@ -484,7 +465,7 @@ function renderBody() {
   if (styleReady) scrollPending = false;
   if (focused) {
     const target = [...body.querySelectorAll('[data-focus-key]')].find(el => el.dataset.focusKey === focused);
-    target?.focus({ preventScroll: true });
+    if (target && target !== document.activeElement) target.focus({ preventScroll: true });
   }
   if (pendingMeeting) {
     const wanted = events.find(event => prepKey(event) === pendingMeeting);
@@ -498,7 +479,63 @@ function renderBody() {
     // A meeting moved out of the range on screen keeps the details it had.
     shownEvent = eventsById.get(shownEvent.id) || shownEvent;
     renderPanel();
+  } else renderPrep();
+}
+
+// The calendars' toggles are a row of their own, and end the Day view's side.
+function placeLegend(inDay) {
+  const legend = $('calendar-legend');
+  // Moving it drops keyboard focus from the toggle just pressed, so only when it is elsewhere.
+  if (inDay === !!legend.closest('#calendar-ahead-foot')) return;
+  if (inDay) $('calendar-ahead-foot').append(legend);
+  else $('calendar-error').before(legend);
+}
+
+function draw(element, html) {
+  if (element.drawnHtml !== html) element.innerHTML = element.drawnHtml = html;
+}
+
+function renderDay(days, events, now) {
+  const body = $('calendar-body');
+  if (body.dataset.mode !== 'day') {
+    body.innerHTML = daySkeleton();
+    placeLegend(true);
   }
+  const known = cache.has(rangeKey());
+  const order = known ? dayOrder(events, anchor, now) : null;
+  nextEvent = order?.lead || null;
+  const ctx = {
+    known, failed: !!fetchError, leadId: nextEvent?.id, offer: order?.today ? waitingOffer(now) : null,
+    classes: eventClasses, label: eventLabel, marker: event => MARKERS[event.response] || '',
+    join: joinNow, flashcardAction, showsFlashcard: (event, at) => event.start > at || prepView(prepKey(event)).state !== 'idle',
+  };
+  draw($('calendar-lead-part'), leadHtml(order, events, anchor, now, ctx));
+  drawRows($('calendar-order'), order ? orderRows(order, anchor, now, ctx) : []);
+  draw($('calendar-week-part'), weekHtml(days, known ? events : [], anchor, now, ctx));
+  draw($('calendar-ahead'), aheadHtml(events, anchor, now, ctx));
+}
+
+// The run that has waited longest for you, for the gap you are in.
+function waitingOffer(now) {
+  if (!waitingRows) {
+    import('/js/waiting-runs.js').then(module => {
+      waitingRows = module.waitingRows;
+      if (active) renderBody();
+    }, () => { /* The day reads the same without it. */ });
+    return null;
+  }
+  if (!runsLoaded) return null;
+  const waiting = [...waitingRows().values()].sort((a, b) => a.since - b.since);
+  const [row] = waiting;
+  if (!row) return null;
+  const { meta, files } = runById(row.id);
+  const state = runState(meta, files);
+  const page = row.action?.page;
+  return {
+    title: row.title, label: state.label, want: stateWantText(state), tone: state.key, only: waiting.length === 1,
+    minutes: Math.max(0, Math.floor((now - row.since) / 60000)), project: runProjectPath(meta) && runProject(meta).label,
+    href: `#${encodeURIComponent(row.id)}${page ? `/${page}` : ''}`, button: row.action?.label || 'Open run',
+  };
 }
 
 function renderAll() {
@@ -508,8 +545,7 @@ function renderAll() {
 }
 
 function remember(events) {
-  const { start, end } = rangeOf(visibleDays());
-  const key = `${start.toISOString()}|${end.toISOString()}`;
+  const key = rangeKey();
   cache.delete(key);
   cache.set(key, events);
   while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
@@ -521,15 +557,14 @@ function schedulePoll() {
 }
 
 async function fetchCalendar() {
-  if (!active) return;
+  if (!active || movedToToday()) return;
   clearTimeout(pollTimer);
   request?.abort();
   const controller = new AbortController();
   request = controller;
-  const { start, end } = rangeOf(visibleDays());
+  const { start, end } = readRange();
   const body = $('calendar-body');
   body.setAttribute('aria-busy', 'true');
-  $('calendar-refresh').disabled = true;
   const deadline = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const query = `from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(end.toISOString())}`;
@@ -558,23 +593,41 @@ async function fetchCalendar() {
   } catch {
     if (request !== controller || !active) return;
     fetchError = snapshot
-      ? 'Could not refresh your calendar. What you see is from the last update. Try Refresh.'
-      : 'Could not load your calendar. Try Refresh.';
-    if (!snapshot) $('calendar-body').innerHTML = '';
+      ? 'Could not refresh your calendar. What you see is from the last update.'
+      : 'Could not load your calendar.';
+    if (!snapshot) {
+      placeLegend(false);
+      delete body.dataset.mode;
+      body.innerHTML = '';
+    } else renderBody();
     renderStatus();
   } finally {
     clearTimeout(deadline);
     if (request === controller) {
       request = null;
       body.setAttribute('aria-busy', 'false');
-      $('calendar-refresh').disabled = false;
       schedulePoll();
     }
   }
 }
 
+function setAnchor(day) {
+  anchor = day;
+  followedDay = sameDay(day, new Date()) ? dayKey(day) : '';
+}
+
+// A calendar left on today overnight moves on to the new day, before anything
+// is drawn or read for the old one.
+function movedToToday() {
+  const now = new Date();
+  if (!followedDay || followedDay === dayKey(now)) return false;
+  navigate(() => setAnchor(startOfDay(now)), { announceTitle: false });
+  return true;
+}
+
 function navigate(change, { announceTitle = true } = {}) {
   change();
+  fetchError = '';
   scrollPending = true;
   renderAll();
   if (announceTitle) announce(view === 'month' || view === 'week' ? `${VIEW_LABELS[view]} of ${title()}` : title());
@@ -583,21 +636,20 @@ function navigate(change, { announceTitle = true } = {}) {
 
 function step(direction) {
   navigate(() => {
-    if (view === 'day') anchor = addDays(anchor, direction);
-    else if (view === 'week') anchor = addDays(anchor, 7 * direction);
-    else anchor = new Date(anchor.getFullYear(), anchor.getMonth() + direction, 1);
+    if (view === 'month') setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + direction, 1));
+    else setAnchor(addDays(anchor, view === 'week' ? 7 * direction : direction));
   });
 }
 
 function goToday() {
-  navigate(() => { anchor = startOfDay(new Date()); });
+  navigate(() => setAnchor(startOfDay(new Date())));
 }
 
 function setView(next, day = null) {
   if (!VIEWS.includes(next)) return;
   navigate(() => {
     view = next;
-    if (day) anchor = day;
+    if (day) setAnchor(day);
     try { localStorage.setItem(VIEW_KEY, next); } catch { /* private mode: keep it for this session only */ }
   });
 }
@@ -605,8 +657,9 @@ function setView(next, day = null) {
 function openDay(key) {
   const day = parseLocalDate(key);
   if (!day) return;
+  const stays = view === 'day' && $('calendar-week-part')?.contains(document.activeElement);
   setView('day', day);
-  $('calendar-title').focus();
+  if (!stays) $('calendar-title').focus();
 }
 
 function linkify(text) {
@@ -645,12 +698,6 @@ function detailWhen(event) {
   return `${dayTitleFmt.format(event.start)}, ${timeFmt.format(event.start)} – ${dayTitleFmt.format(event.end)}, ${timeFmt.format(event.end)}`;
 }
 
-function minutesText(minutes) {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return hours ? `${hours} h${rest ? ` ${rest} min` : ''}` : `${rest} min`;
-}
-
 // Only near meetings get one: "in 26 h" is less useful than the date beside it.
 function relativeWhen(event, now) {
   if (event.allDay) return '';
@@ -686,10 +733,19 @@ function joinActions(event) {
   const join = `Join${service ? ` ${esc(service)}` : ''}`;
   const link = both => `<a class="cal-join${both ? ' is-secondary' : ''}" href="${esc(event.join)}" target="_blank" rel="noopener" data-panel-focus="join">${both ? '' : VIDEO_ICON}<span>${join}</span></a>`;
   if (!canOpenBoth(event)) return `<div class="cal-actions">${link(false)}</div>`;
-  return `<div class="cal-actions">
-      <button type="button" class="cal-join" data-panel-action="open-both" data-panel-focus="open-both" title="Join the meeting and start Granola notes for it">${VIDEO_ICON}<span>${join} + Granola</span></button>
+  return `<div class="cal-actions">${openBothButton(event, join)}
       ${link(true)}</div>
-    <p id="calendar-open-error" class="cal-error" role="alert"></p>`;
+    <p id="calendar-open-error" class="cal-error" role="alert">${esc(joins.get(event.id)?.error || '')}</p>`;
+}
+
+const openBothButton = (event, join) => `<button type="button" class="cal-join" data-panel-action="open-both" data-for-event="${esc(event.id)}" data-panel-focus="open-both" data-focus-key="join" title="Join the meeting and start Granola notes for it"${joins.get(event.id)?.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${VIDEO_ICON}<span>${join} + Granola</span></button>`;
+
+// One press on the Day view's solid block, where the panel offers both ways in.
+function joinNow(event) {
+  if (!event.join) return '';
+  if (!canOpenBoth(event)) return `<a class="cal-join" href="${esc(event.join)}" target="_blank" rel="noopener" data-focus-key="join">${VIDEO_ICON}<span>Join<span class="sr-only"> ${esc(event.title)}</span></span></a>`;
+  const error = joins.get(event.id)?.error;
+  return `${openBothButton(event, 'Join')}${error ? `<p class="cal-join-error" role="alert">${esc(error)}</p>` : ''}`;
 }
 
 function fact(icon, label, value) {
@@ -722,7 +778,7 @@ function panelMoreHtml(event) {
 function paint(element, html) {
   const had = element.contains(document.activeElement);
   const focused = had ? document.activeElement.closest('[data-panel-focus]')?.dataset.panelFocus : '';
-  element.innerHTML = html;
+  element.innerHTML = element.drawnHtml = html;
   if (!had) return;
   const controls = [...element.querySelectorAll('[data-panel-focus]')];
   (controls.find(el => el.dataset.panelFocus === focused) || controls[0])?.focus({ preventScroll: true });
@@ -754,9 +810,13 @@ function openEvent(id, opener) {
   const same = shownEvent?.id === id;
   openerKey = opener?.dataset.focusKey || '';
   shownEvent = event;
-  if (!same) shownSignature = prepSignature = prepPhase = '';
+  if (!same) {
+    shownSignature = '';
+    if (!joins.get(id)?.busy) joins.delete(id);
+  }
   renderPanel();
   $('calendar-panel').hidden = false;
+  $('calendar-body').classList.add('has-panel');
   markSelected();
   ($('calendar-panel-top').querySelector('.cal-actions > .cal-join') || $('calendar-panel-title')).focus();
 }
@@ -771,19 +831,20 @@ function focusMeeting(key) {
   pendingMeeting = key;
   const day = startOfDay(start);
   if (!active) {
-    anchor = day;
+    setAnchor(day);
     return;
   }
-  navigate(() => { anchor = day; });
+  navigate(() => setAnchor(day));
 }
 
 function closePanel({ restoreFocus = true } = {}) {
   const panel = $('calendar-panel');
   if (!panel || panel.hidden) return;
   panel.hidden = true;
+  $('calendar-body').classList.remove('has-panel');
   shownEvent = null;
-  shownSignature = prepSignature = prepPhase = '';
-  for (const id of ['calendar-panel-top', 'calendar-prep', 'calendar-panel-more']) $(id).innerHTML = '';
+  shownSignature = '';
+  for (const id of ['calendar-panel-top', 'calendar-prep', 'calendar-panel-more']) draw($(id), '');
   markSelected();
   const body = $('calendar-body');
   const target = restoreFocus && openerKey && [...body.querySelectorAll('[data-focus-key]')].find(el => el.dataset.focusKey === openerKey);
@@ -792,30 +853,24 @@ function closePanel({ restoreFocus = true } = {}) {
   else if (restoreFocus && active) $('calendar-title').focus();
 }
 
-async function openBoth(button) {
-  const event = shownEvent;
-  const error = $('calendar-open-error');
-  if (!event || button.disabled) return;
-  error.textContent = '';
-  button.disabled = true;
-  button.setAttribute('aria-busy', 'true');
-  let failed = null;
+async function openBoth(event) {
+  if (!event || joins.get(event.id)?.busy) return;
+  const show = state => {
+    if (state) joins.set(event.id, state);
+    else joins.delete(event.id);
+    if (active) renderBody();
+  };
+  show({ busy: true });
   try {
     await postJson('/api/calendar/open-both', {
       join: event.join, uid: event.uid, title: event.title,
       start: event.start.toISOString(), end: event.end.toISOString(),
     });
   } catch (failure) {
-    failed = failure;
-  }
-  if (shownEvent !== event || !button.isConnected) return;
-  button.disabled = false;
-  button.removeAttribute('aria-busy');
-  if (failed) {
-    error.textContent = failed.message;
-    button.focus();
+    show({ error: failure.message });
     return;
   }
+  show(null);
   announce(`Opening ${joinService(event.join) || 'the meeting'} and Granola.`);
 }
 
@@ -873,36 +928,53 @@ function prepView(key) {
   return { state: 'working', run };
 }
 
-const runLink = (runId, label) => `<a class="cal-prep-run" href="#${encodeURIComponent(runId)}/${CHAT_KEY}" data-panel-focus="run">${label}</a>`;
-const prepButton = (label, { busy = false, track = 'Generate flashcard' } = {}) => `<button type="button" class="cal-btn cal-prep-btn" data-panel-action="prep" data-panel-focus="prep" data-track="${track}"${busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${CARD_ICON}<span>${label}</span></button>`;
+const runLink = runId => `<a class="cal-prep-run" href="#${encodeURIComponent(runId)}/${CHAT_KEY}" data-panel-focus="run">Open its run</a>`;
+const prepButton = (event, label, { busy = false, link = false, track = 'Generate flashcard' } = {}) => `<button type="button" class="${link ? 'cal-link' : 'cal-btn cal-prep-btn'}" data-panel-action="prep" data-for-event="${esc(event.id)}" data-panel-focus="prep" data-focus-key="prep:${esc(event.id)}" data-track="${track}"${busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${link ? '' : CARD_ICON}<span>${label}</span></button>`;
+const MAKING_CARD = '<span class="status-spinner" aria-hidden="true"></span>';
 
-function prepHtml(view) {
-  const heading = `<h4 id="calendar-prep-title" class="cal-prep-title">Flashcard</h4>`;
+function prepHtml(event, view, titleId) {
   const runId = view.run?.id || view.runId;
+  const heading = (...links) => `<div class="cal-prep-head"><h4 id="${titleId}" class="cal-prep-title">Flashcard</h4>${links.join('')}</div>`;
+  const run = runId ? runLink(runId) : '';
   if (view.state === 'idle') {
-    return `${heading}<p class="cal-prep-hint">Orc searches Notion, Slack and Wispr for this meeting and writes you a short card to prep with.</p>${prepButton('Generate flashcard')}`;
+    return `${heading()}<p class="cal-prep-hint">Orc searches Notion, Slack and Wispr for this meeting and writes you a short card to prep with.</p>${prepButton(event, 'Make flashcard')}`;
   }
-  if (view.state === 'sending') return `${heading}<p class="cal-prep-hint">Starting a prep run…</p>${prepButton('Generate flashcard', { busy: true })}`;
+  if (view.state === 'sending') return `${heading()}<p class="cal-prep-hint">Starting a prep run…</p>${prepButton(event, 'Make flashcard', { busy: true })}`;
   if (view.state === 'failed') {
-    return `${heading}<p class="cal-error">Could not generate the flashcard: ${esc(view.error)}</p>
-      <div class="cal-prep-foot">${prepButton('Try again')}${runId ? runLink(runId, 'Open prep run') : ''}</div>`;
+    return `${heading(run)}<p class="cal-error">Could not make the flashcard: ${esc(view.error)}</p>${prepButton(event, 'Try again')}`;
   }
   if (view.state === 'working' || view.state === 'sent') {
-    return `${heading}<p class="cal-prep-status"><span class="status-spinner" aria-hidden="true"></span>Reading Notion, Slack and Wispr for this meeting…</p>
-      ${runId ? `<div class="cal-prep-foot">${runLink(runId, 'Open prep run')}</div>` : ''}`;
+    return `${heading(run)}<p class="cal-prep-status">${MAKING_CARD}Reading Notion, Slack and Wispr for this meeting…</p>`;
   }
   const card = view.card;
   const body = !card || card.state === 'loading' ? '<p class="cal-prep-status is-waiting">Loading the flashcard…</p>'
-    : card.state === 'failed' ? '<p class="cal-error">Could not load the flashcard. Open the prep run to read it.</p>'
-      : `<article class="cal-card md" aria-labelledby="calendar-prep-title">${card.html}</article>`;
-  return `${heading}${body}<div class="cal-prep-foot">${runLink(runId, 'Open prep run')}${prepButton('Regenerate', { track: 'Regenerate flashcard' })}</div>`;
+    : card.state === 'failed' ? '<p class="cal-error">Could not load the flashcard. Open its run to read it.</p>'
+      : `<article class="cal-card md" aria-labelledby="${titleId}">${card.html}</article>`;
+  return `${heading(run, prepButton(event, 'Make it again', { link: true, track: 'Regenerate flashcard' }))}${body}`;
+}
+
+// What a later meeting's row offers: make its flashcard, or read the one it has.
+function flashcardAction(event) {
+  const { state } = prepView(prepKey(event));
+  if (state === 'ready') return `<button type="button" class="cal-btn cal-prep-btn" data-event-id="${esc(event.id)}" data-focus-key="prep:${esc(event.id)}">${CARD_ICON}<span>Read flashcard</span></button>`;
+  if (['sending', 'sent', 'working'].includes(state)) return `<p class="cal-prep-status">${MAKING_CARD}Making its flashcard…</p>`;
+  return prepButton(event, state === 'failed' ? 'Try flashcard again' : 'Make flashcard');
 }
 
 function flashcardHtml(text) {
   const template = document.createElement('template');
   template.innerHTML = outsideMarkdownHtml(stripFrontMatter(text)) ?? `<p>${esc(text)}</p>`;
-  // The panel already heads the card with the meeting's title.
-  if (template.content.firstElementChild?.localName === 'h1') template.content.firstElementChild.remove();
+  const { content } = template;
+  // The meeting's title is already above the card.
+  if (content.firstElementChild?.localName === 'h1') content.firstElementChild.remove();
+  // Each heading keeps its own list with it, so they can sit side by side.
+  const parts = document.createElement('div');
+  parts.className = 'cal-card-parts';
+  for (const node of [...content.childNodes]) {
+    if (node.localName === 'h2') parts.append(document.createElement('section'));
+    parts.lastElementChild?.append(node);
+  }
+  if (parts.childElementCount) content.append(parts);
   return template.innerHTML;
 }
 
@@ -924,22 +996,32 @@ async function loadCard(run) {
   renderPrep();
 }
 
+// The meetings whose flashcard is on screen: the one in the panel, and the next
+// one in the Day view.
+const prepsShown = () => [
+  shownEvent && { event: shownEvent, section: $('calendar-prep'), titleId: 'calendar-prep-title' },
+  view === 'day' && nextEvent && { event: nextEvent, section: $('calendar-next-prep'), titleId: 'calendar-next-prep-title' },
+].filter(shown => shown?.section);
+
 function renderPrep() {
-  const section = $('calendar-prep');
-  if (!section || !shownEvent) return;
-  const view = prepView(prepKey(shownEvent));
-  const html = prepHtml(view);
-  if (html !== prepSignature) {
-    paint(section, html);
-    prepSignature = html;
-    externalizeLinks(section);
+  const shown = prepsShown();
+  const keys = new Set(shown.map(({ event }) => prepKey(event)));
+  for (const key of prepPhases.keys()) if (!keys.has(key)) prepPhases.delete(key);
+  for (const { event, section, titleId } of shown) {
+    const key = prepKey(event);
+    const prep = prepView(key);
+    const html = prepHtml(event, prep, titleId);
+    if (html !== section.drawnHtml) {
+      paint(section, html);
+      externalizeLinks(section);
+    }
+    // Only a change seen while the meeting is on screen is news.
+    const waiting = ['sending', 'sent', 'working'].includes(prepPhases.get(key));
+    if (waiting && prep.state === 'ready') announce(`Flashcard ready for ${event.title}.`);
+    if (waiting && prep.state === 'failed') announce(`Could not make the flashcard: ${prep.error}`);
+    prepPhases.set(key, prep.state);
+    if (prep.state === 'ready' && !prep.card) loadCard(prep.run);
   }
-  // Only a change seen while the meeting is open is news; opening one is not.
-  const waiting = ['sending', 'sent', 'working'].includes(prepPhase);
-  if (waiting && view.state === 'ready') announce(`Flashcard ready for ${shownEvent.title}.`);
-  if (waiting && view.state === 'failed') announce(`Could not generate the flashcard: ${view.error}`);
-  prepPhase = view.state;
-  if (view.state === 'ready' && !view.card) loadCard(view.run);
 }
 
 function cleanText(value, limit) {
@@ -965,10 +1047,9 @@ function meetingPrep(event, key) {
   return meeting;
 }
 
-// Generate flashcard opens New conversation with the meeting attached, so the
+// Make flashcard opens New conversation with the meeting attached, so the
 // user can add a note and pick the model before Start (ui/js/activity.js).
-function generateFlashcard() {
-  const event = shownEvent;
+function makeFlashcard(event) {
   if (!event || launches.get(prepKey(event))?.state === 'sending') return;
   window.orcComposeMeeting?.(meetingPrep(event, prepKey(event)));
 }
@@ -980,21 +1061,33 @@ function meetingLaunched({ detail }) {
   if (typeof key !== 'string') return;
   launches.set(key, detail.error ? { state: 'failed', error: detail.error }
     : detail.runId ? { state: 'sent', runId: detail.runId } : { state: 'sending' });
-  if (!shownEvent || prepKey(shownEvent) !== key) return;
-  renderPrep();
+  runsChanged();
+  if (!prepsShown().some(({ event }) => prepKey(event) === key)) return;
   if (detail.runId) announce('Prep run started. The flashcard shows here when it is ready.');
 }
 
-function onPanelClick(event) {
+// A run or a prep launch moved: the Day view's rows and offer follow it, and
+// elsewhere only a flashcard can change.
+function runsChanged() {
+  if (!active) return;
+  if (view === 'day' && snapshot?.connected) renderBody();
+  else renderPrep();
+}
+
+function onAction(event) {
   const button = event.target.closest('[data-panel-action]');
-  const action = button?.dataset.panelAction;
-  if (action === 'open-both') openBoth(button);
+  if (!button) return false;
+  const action = button.dataset.panelAction;
+  const meeting = shownEvent?.id === button.dataset.forEvent ? shownEvent : eventsById.get(button.dataset.forEvent);
+  if (action === 'open-both') openBoth(meeting);
   if (action === 'description') toggleDescription(button);
-  if (action === 'prep') generateFlashcard();
+  if (action === 'prep') makeFlashcard(meeting);
   if (action === 'close') closePanel();
+  return true;
 }
 
 function onBodyClick(event) {
+  if (onAction(event)) return;
   const eventButton = event.target.closest('[data-event-id]');
   if (eventButton) {
     openEvent(eventButton.dataset.eventId, eventButton);
@@ -1151,14 +1244,13 @@ function onKeydown(event) {
   action();
 }
 
-// Fires on each minute boundary so the now line moves with the clock, and a
-// view left open overnight rolls over to the new day.
+// Fires on each minute boundary so the now line moves with the clock.
 function tickNow() {
   clearTimeout(nowTimer);
   if (!active) return;
   const now = new Date();
-  if (snapshot?.connected && view !== 'month') {
-    if (dayKey(now) !== renderedDay) renderBody();
+  if (snapshot?.connected) {
+    if (view === 'day' || dayKey(now) !== renderedDay) renderBody();
     else {
       const line = $('calendar-body').querySelector('.cal-now');
       if (line) line.style.top = `${(minutesOf(now) * HOUR_PX) / 60}px`;
@@ -1179,11 +1271,9 @@ function shellHtml() {
         <h2 id="calendar-title" tabindex="-1">Calendar</h2>
       </div>
       <div id="calendar-tools" class="cal-tools" hidden>
-        <span id="calendar-meta" class="cal-meta"></span>
         <orc-segmented id="calendar-views" label="Calendar view" title="Day (D) · Week (W) · Month (M)" value="${view}">
           ${VIEWS.map(name => `<button type="button" value="${name}">${VIEW_LABELS[name]}</button>`).join('')}
         </orc-segmented>
-        <button type="button" id="calendar-refresh" class="cal-icon-btn" aria-label="Refresh calendar" title="Refresh">${REFRESH_ICON}</button>
         <orc-menu id="calendar-menu" size="compact" trigger-label="Calendar options" label="Calendar options" no-chevron>
           <span slot="trigger">${MORE_ICON}</span>
         </orc-menu>
@@ -1213,7 +1303,6 @@ function wireShell() {
   $('calendar-today').addEventListener('click', goToday);
   $('calendar-prev').addEventListener('click', () => step(-1));
   $('calendar-next').addEventListener('click', () => step(1));
-  $('calendar-refresh').addEventListener('click', fetchCalendar);
   $('calendar-views').addEventListener('change', event => {
     if (event.detail?.value && event.detail.value !== view) setView(event.detail.value);
   });
@@ -1234,21 +1323,21 @@ function wireShell() {
   addDialog.addEventListener('click', event => { if (event.target === addDialog) addDialog.close(); });
   $('calendar-add-close').addEventListener('click', () => addDialog.close());
   $('calendar-body').addEventListener('click', onBodyClick);
-  $('calendar-panel').addEventListener('click', onPanelClick);
+  $('calendar-panel').addEventListener('click', onAction);
 }
 
 function initialView() {
   try {
     const saved = localStorage.getItem(VIEW_KEY);
     if (VIEWS.includes(saved)) return saved;
-  } catch { /* storage blocked: fall back to the viewport default */ }
-  return window.matchMedia(PHONE_QUERY).matches ? 'day' : 'week';
+  } catch { /* storage blocked: open on the default */ }
+  return 'day';
 }
 
 export function showCalendar() {
   const section = $('calendar-view');
   if (!view) view = initialView();
-  if (!anchor) anchor = startOfDay(new Date());
+  if (!anchor) setAnchor(startOfDay(new Date()));
   section.hidden = false;
   if (!section.childElementCount) {
     section.innerHTML = shellHtml();
@@ -1269,6 +1358,7 @@ export function hideCalendar() {
   clearTimeout(nowTimer);
   request?.abort();
   request = null;
+  nextEvent = null;
   const section = $('calendar-view');
   if (!section) return;
   if ($('calendar-panel')) closePanel({ restoreFocus: false });
@@ -1313,7 +1403,7 @@ export function activate({ signal, base, commands, settings, view: registerView 
   }));
   watchMeetings({ signal, hidden: () => hiddenCalendars });
   document.addEventListener('keydown', onKeydown, { signal });
-  document.addEventListener('orc:runs', () => { if (active) renderPrep(); }, { signal });
+  for (const name of ['orc:runs', 'orc:settled-changed']) document.addEventListener(name, runsChanged, { signal });
   window.addEventListener('orc:meeting-prep', meetingLaunched, { signal });
   document.addEventListener('orc:calendar-meeting', event => focusMeeting(event.detail?.key), { signal });
   // A flashcard run's meeting chip is a #calendar link that names its meeting.
@@ -1337,9 +1427,11 @@ export function activate({ signal, base, commands, settings, view: registerView 
     styleReady = false;
     snapshot = null;
     latestEvents = [];
-    shownEvent = null;
+    shownEvent = nextEvent = null;
     launches.clear();
     cards.clear();
+    joins.clear();
+    prepPhases.clear();
     menuSignature = '';
     fetchError = '';
     cache.clear();

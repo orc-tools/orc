@@ -18,7 +18,6 @@
   overflow: hidden;
 }
 #rail-about[hidden] { display: none; }
-#ui-stale[data-in-about] { display: none; }
 #rail-about:focus { outline: none; }
 
 #rail-about[data-tone="busy"] {
@@ -37,6 +36,13 @@
   --ra-tone: var(--muted);
   --ra-tone-text: var(--muted-strong);
 }
+
+.rail-about-news { padding: 14px 16px 12px; }
+.rail-about-headline { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--heading); overflow-wrap: anywhere; }
+.rail-about-detail { margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted-strong); overflow-wrap: anywhere; }
+#rail-about[data-tone="bad"] .rail-about-detail { color: var(--red-text); }
+.rail-about-news-actions { padding: 0 16px 14px; }
+.rail-about-news-actions > :only-child { grid-column: 1 / -1; }
 
 .rail-about-head {
   position: relative;
@@ -211,6 +217,24 @@
   height: 12px;
   background: currentColor;
 }
+.rail-about-btn-go {
+  background: var(--green);
+  color: var(--panel);
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+.rail-about-btn-go:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--green) 86%, var(--heading));
+}
+.rail-about-btn-go:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.rail-about-btn-go .status-spinner {
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+}
 .rail-about-btn-secondary {
   background: var(--chip);
   color: var(--heading);
@@ -253,4 +277,31 @@
     align-items: center;
     min-height: 44px;
   }
+}
+
+/* Without the rail the panel drops from the sidebar's title row. */
+:root[data-focus-mode] #rail-about { top: calc(100% + 8px); left: 0; width: min(344px, calc(100vw - 32px)); }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  #rail-about { top: calc(100% + 8px); left: 0; width: min(344px, calc(100vw - 32px)); }
+}
+
+/* A new version of Orc, as a badge on the Orc icon (js/rail-about.js): on the
+   rail's orc, or on the sidebar's logo where there is no rail. */
+.update-badge {
+  position: absolute; box-sizing: border-box; display: grid; place-items: center; width: 16px; height: 16px; padding: 0;
+  color: var(--panel); background: var(--accent); border: 0; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--nav-rail-bg, var(--panel));
+}
+.update-badge[hidden] { display: none; }
+.update-badge[data-kind="updated"] { background: var(--green); }
+.update-badge[data-kind="failed"] { background: var(--red); }
+.update-badge[data-kind="busy"] { color: var(--accent); background: var(--panel); }
+.update-badge .status-spinner { width: 12px; height: 12px; }
+#rail-badge { right: -5px; bottom: -4px; }
+/* Over the logo's lower corner, clear of the warnings above it. */
+#logo-update { top: 15px; left: 15px; z-index: 2; cursor: var(--orc-cursor-pointer, pointer); }
+#logo-update::before { content: ""; position: absolute; inset: -4px -10px -12px -10px; }
+#logo-update:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  :root[data-nav-position="left"]:not([data-focus-mode]) #logo-update { display: none; }
 }

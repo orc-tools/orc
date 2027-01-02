@@ -1127,6 +1127,21 @@ label.qa-url { cursor: text; }
   .api-ask-field { flex-basis: 100%; }
 }
 
+/* The QA browser and the Design tab take the whole window and keep the icon
+   rail. A narrow window and Focus mode have none to keep. */
+:root:is([data-qa-open], [data-design-open]) > body > :is(#run-diff, #answer-mode) { display: none !important; }
+@media (min-width: 901px) {
+  :root:is([data-qa-open], [data-design-open])[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar {
+    width: var(--nav-rail-width, 48px) !important; min-width: var(--nav-rail-width, 48px) !important;
+    grid-template-columns: var(--nav-rail-width, 48px) 0 !important;
+  }
+  :root:is([data-qa-open], [data-design-open])[data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions, #rail-about),
+  :root:is([data-qa-open], [data-design-open])[data-focus-mode] aside#run-sidebar { display: none !important; }
+}
+@media (max-width: 900px) {
+  :root:is([data-qa-open], [data-design-open]) #run-sidebar { display: none !important; }
+}
+
 /* In-place QA mode swaps the run list and conversation for the QA checklist
    and live app while keeping Orc's navigation rail visible. */
 :root[data-qa-open] > body > main {
@@ -1136,26 +1151,11 @@ label.qa-url { cursor: text; }
   pointer-events: none;
   z-index: -1;
 }
-:root[data-qa-open] > body > #run-diff,
-:root[data-qa-open] > body > #answer-mode {
-  display: none !important;
-}
 @media (min-width: 901px) {
-  :root[data-qa-open][data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar {
-    width: var(--nav-rail-w, 48px) !important;
-    min-width: var(--nav-rail-w, 48px) !important;
-    grid-template-columns: var(--nav-rail-w, 48px) 0 !important;
-  }
-  :root[data-qa-open][data-nav-position="left"]:not([data-focus-mode]) aside#run-sidebar > :not(#sidebar-footer, #logo-warning, #orc-versions, #rail-about) {
-    display: none !important;
-  }
   :root[data-qa-open][data-nav-position="left"]:not([data-focus-mode]) #qa-shell-host {
     flex: 1;
     min-width: 0;
     height: 100vh;
-  }
-  :root[data-qa-open][data-focus-mode] aside#run-sidebar {
-    display: none !important;
   }
   :root[data-qa-open][data-focus-mode] #qa-shell-host {
     width: 100%;
@@ -1163,7 +1163,6 @@ label.qa-url { cursor: text; }
   }
 }
 @media (max-width: 900px) {
-  :root[data-qa-open] #run-sidebar { display: none !important; }
   :root[data-qa-open] #qa-shell-host { width: 100%; height: 100dvh; }
 }
 

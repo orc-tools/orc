@@ -1,8 +1,13 @@
 # Link Arcade
 
-Link Arcade is off until you switch it on in **Settings → Plugins**. Then open
-**Link Arcade** in the sidebar or command palette. The library is shared
-across projects on this computer.
+Link Arcade is a folder on the **Vaults** page, there from the start. Open it
+there or from the command palette, or press its pin to keep it in the sidebar.
+The library is shared across projects on this computer.
+
+Don't want it? Choose **Remove from Vaults** in the folder's menu. That switches
+Link Arcade off and keeps your saves on this computer. To bring it back with
+everything in it, choose **Link Arcade** under **New vault → Start from a
+template**. The switch in **Settings → Plugins** does the same.
 
 ## Save something before you lose it
 

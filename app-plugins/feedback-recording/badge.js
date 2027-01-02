@@ -10,7 +10,7 @@ const post = message => { try { (window.orcWindowsFeedback || window.webkit?.mes
 const MAX_LINES = 40;
 const FALLBACK_MODELS = [
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', agent: 'claude' },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', agent: 'claude' },
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', agent: 'claude' },
   { id: 'gpt-6.2-sol', label: 'Sol 6.2', agent: 'codex' },
 ];
 

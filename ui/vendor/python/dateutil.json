@@ -1,0 +1,11 @@
+{
+  "module": "dateutil",
+  "wheel": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+  "wheelSha256": "a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427",
+  "requires": [
+    "six"
+  ],
+  "bytes": 226397,
+  "sha256": "a0ed95cf3cb73073cdbce441c2e65bde3923f8aadb7a0399c83bbb496082d27f",
+  "licenseSha256": "17214d4d7a79e1e31a18027dd15efc08884a4716af9d802216b2717100fed64d"
+}

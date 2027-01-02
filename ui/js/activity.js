@@ -3,7 +3,7 @@ import { mountHomePrompt } from './home-prompt.js';
 import { hideEmbeddedQa, installQaHost } from './qa-host.js';
 import { isQaPageHash, qaBrowserEnabled } from './qa-launch.js';
 if (typeof document !== 'undefined') installQaHost();
-import { countedSidebar, laptopArrival, linkedCountReady, launchLaptops, laptops, linkedId, onLinkedLaptopsChecked, openLaptop, phoneDraftBridge, pollLaptop, refuseAsleep, runLinkDestinations, runLinkOwner, selectSidebarLaptop, sidebarLaptop, sidebarLaptops, updateViewedInbox, waitForLaunchLaptops } from './linked-runs.js';
+import { countedSidebar, draftReceipt, laptopArrival, linkedCountReady, launchLaptops, laptops, linkedId, onLinkedLaptopsChecked, openLaptop, phoneDraftBridge, pollLaptop, refuseAsleep, runLinkDestinations, runLinkOwner, selectSidebarLaptop, setSelfName, sidebarLaptop, sidebarLaptops, thisComputer, thisComputerPhrase, updateViewedInbox, waitForLaunchLaptops } from './linked-runs.js';
 import { leaveForLaptop } from './laptop-switch.js';
 import { selectThreadSource } from './plugin-threads.js';
 import { githubRepoName } from './project-repos.js';
@@ -34,6 +34,7 @@ import { cloudHarness, cloudProjects, defaultsToFast, enabledHarnesses } from '.
 import { cloudModeForSelection } from './default-machine.js';
 import { bindPrivateReport, hasPendingAttachments, stageReportFiles } from './private-report.js';
 import { ATTACH_LABEL, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { bindPastedSecrets } from './pasted-secrets.js';
 import { bindLogReview } from './trace-sift.js';
 import { iconButtonTooltip } from './control-tooltip.js';
 import { bindChatSkills } from './chat-skills-state.js';
@@ -41,8 +42,7 @@ import { noteSent, portablePrompt, prepareReferences, referenceHint } from './po
 import { SHORTCUT_IS_MAC, shortcutMatches } from './shortcuts.js';
 // orc-ui: Activity view (#stats), new-conversation composer, and shell router.
 
-import { openRun } from './artifact.js';
-import { renderEmptyStateSlot } from './theme-components.js';
+import { openRun, setMainPlaceholder } from './artifact.js';
 import { factoryShowing } from './secondary-screens.js';
 import { themeAllowsCharacterMotion } from './character-motion.js';
 import { parentAgent } from './control.js';
@@ -387,7 +387,7 @@ function ncSaveProject(project) {
 }
 let modelPickerRequested = false;
 let ncPrefill = null;
-// The meeting Calendar's Generate flashcard sent, until New conversation shows.
+// The meeting Calendar's Make flashcard sent, until New conversation shows.
 let ncPendingMeeting = null;
 let ncPendingPlanContext = null;
 // New conversation with one thing as its badge, in `project` when given.
@@ -532,7 +532,7 @@ function ncExternalIntent() {
   const subject = /^[A-Z][A-Z0-9]*-\d+$/i.test(ticket) ? ' ' + ticket : '';
   return { external: agent, action, cloud, localOnly, label: action.label,
     verb: action.conversation ? `${action.label.toLowerCase()} with ${agent.label}${subject && ` about${subject}`}`
-      : `${action.label.toLowerCase()}${subject} with ${agent.label}`, line: cloud ? `on ${cloudLabel}` : 'on this computer' };
+      : `${action.label.toLowerCase()}${subject} with ${agent.label}`, line: `on ${cloud ? cloudLabel : thisComputerPhrase()}` };
 }
 
 function ncExternalAttachment() {
@@ -708,7 +708,7 @@ const NC_START_INTENTS = {
   ask: { label: 'Ask', queued: 'Queue question', verb: 'ask', line: 'No project needed.' },
   plan: { label: 'Plan', queued: 'Queue plan', verb: 'plan', line: 'nothing builds until you start it' },
   planSession: { label: 'Plan', queued: 'Queue plan', verb: 'plan', line: 'asks questions first' },
-  build: { label: START_LABELS.build, queued: 'Queue build', verb: 'build', line: 'plans first if you need to choose', builds: true },
+  build: { label: START_LABELS.build, queued: 'Queue build', verb: 'build', line: 'shows you a plan first if needed', builds: true },
   run: { label: START_LABELS.build, queued: 'Queue build', verb: 'build', line: 'waits at Ship', touchLine: 'Waits at Ship', builds: true },
   autoMerge: { label: START_LABELS.autoMerge, queued: 'Queue build', verb: 'build and ship', line: 'skips the plan and ships when done', queuedLine: 'ships when done', builds: true },
   evals: { label: 'Run evals', queued: 'Queue evals', verb: 'run evals', line: 'builds and compares candidates' },
@@ -951,7 +951,6 @@ function ncRunHref(run) {
 // END TESTABLE: project-run destinations.
 
 let ncConfigCache = null;
-let ncSelfName = '';
 let ncLaunchEffort = {};
 let ncAgentAccounts = {};
 let ncAgentAccountNames = {};
@@ -1076,7 +1075,7 @@ function mountProjectComposer(extension, root) {
     projectSessions: ncProjectSessions,
     machineSessions: () => ncSessions(),
     allSessions: ncAllSessions,
-    countedComputers: () => countedSidebar([], {}).computers.map(({ current }) => ({ current: Boolean(current) })),
+    countedComputers: () => countedSidebar([], {}).computers.map(({ current }) => ({ current: Boolean(current), phrase: current ? thisComputerPhrase() : '' })),
     openSession: ncOpenSession,
     showSession: ({ id }) => showSidebarRow(id),
   });
@@ -1117,7 +1116,7 @@ function ncUpdateHome(project = ncCurrentProject()) {
   const remoteKey = ncRemote?.project && linkedId(ncRemote.computer.id, ncRemote.project.checkoutKey || ncRemote.project.launchKey);
   const gallery = path || (target && (ncLocalPath(target) || remoteKey || target.launchKey)) || '';
   const others = homeHistory(copies, gallery, () => { if (homeShowing()) ncUpdateHome(); });
-  const source = ncThisComputer().name;
+  const source = thisComputer().name;
   const rows = linked || !repo ? [...local.map(row => ({ ...row, source: linked ? source : undefined,
     viewOnly: !selected.has(normPath(runProjectPath(row))) })), ...others] : local;
   ncHome.update({ repo, remote: Boolean(target || ncWholeRun), gallery, runs: rows });
@@ -1240,10 +1239,6 @@ function ncReviewChoice(choice) {
 
 const ncReviewEffort = () => ncReviewChoice('effort');
 
-function ncThisComputer() {
-  return launchLaptops.find(item => item.current) || { id: 'self', name: ncSelfName || 'this computer', current: true };
-}
-
 // The project a draft was for has no copy here. It waits for another choice.
 function ncShowMissingProject(missing) {
   ncMissingProject = missing;
@@ -1256,7 +1251,7 @@ function ncBlockedLine() {
   if (!ncDestinationBlocked() || incomingDraft) return '';
   if (ncAwaitingAmp()) return 'Checking the saved destination…';
   if (ncFallback) return ncFallback.reason;
-  if (ncCheckingLocal || ncMissingProject?.checking) return `Checking ${ncThisComputer().name}…`;
+  if (ncCheckingLocal || ncMissingProject?.checking) return `Checking ${thisComputer().name}…`;
   if (ncMissingProject || ncRemote?.missing) return 'Choose a project to start this draft';
   if (ncRemote && !ncRemote.options) return `Connecting to ${ncRemote.computer.name}…`;
   return 'Check the choices before sending.';
@@ -1268,7 +1263,7 @@ function ncRecovery() {
   if (ncFallback) return { reason: ncFallback.reason, label: 'Retry', run: ncRetryDestination };
   const pending = ncMissingProject || (ncRemote?.missing && ncRemote);
   if (!pending || pending.checking) return;
-  const computer = ncRemote?.computer || ncThisComputer();
+  const computer = ncRemote?.computer || thisComputer();
   const origin = ncDraftOrigin();
   const { matches, changed, legacy } = pending;
   const name = origin.name;
@@ -1300,7 +1295,7 @@ function ncCloneRepo(computer, repo, github, search = false) {
   const revision = ncPickRevision;
   window.orcOpenAddProject(repo, search ? null : github?.repo || { name: repo }, github?.data, { computer }, (body, picked) => {
     if (revision !== ncPickRevision || ncBusy || !homeShowing()) return;
-    const target = body.computer || ncThisComputer();
+    const target = body.computer || thisComputer();
     if (body.matches) {
       const origin = { name: picked.name.split('/')[1], githubRepo: picked.name };
       if (body.computer) return ncChooseFolder(target, origin, body.matches);
@@ -1565,7 +1560,7 @@ function ncProjectCopies({ path, launchKey }) {
   const local = ncProjectsCache.map(project => ({ ...project, name: ncProjectName(project.path) }));
   if (current) return launchProjectCopies(local, current, { path, launchKey });
   const project = local.find(item => path ? item.path === path : launchKey && item.launchKey === launchKey);
-  return project ? [{ computer: ncThisComputer(), project }] : [];
+  return project ? [{ computer: thisComputer(), project }] : [];
 }
 
 function ncPickerCopies() {
@@ -1574,7 +1569,7 @@ function ncPickerCopies() {
   if (!path && !launchKey) {
     if (ncRemote?.project) return [{ computer: ncRemote.computer, project: ncRemote.project }];
     if (!ncRemote || ncRemote.origin) return [];
-    return [{ computer: ncThisComputer(), noProject: true }];
+    return [{ computer: thisComputer(), noProject: true }];
   }
   const copies = ncProjectCopies({ path, launchKey });
   if (ncRemote?.project && !copies.some(copy => copy.computer.id === ncRemote.computer.id)) {
@@ -1626,7 +1621,7 @@ function ncRouteProject() {
 
 function ncRetryDestination() {
   if (!ncRemote) {
-    if (ncMissingProject) ncChooseLaunchProject({ computer: ncThisComputer(), origin: ncDraftOrigin(), manual: true, retrying: true });
+    if (ncMissingProject) ncChooseLaunchProject({ computer: thisComputer(), origin: ncDraftOrigin(), manual: true, retrying: true });
     return;
   }
   if (ncRemote.held) {
@@ -1749,8 +1744,8 @@ function ncFolderKey(computer, origin) {
   return JSON.stringify([computer.id, slug || origin.launchKey]);
 }
 
-window.orcComposerTarget = () => homeShowing() ? ncRemote?.computer || (ncManualComputer ? ncThisComputer() : null) : null;
-window.orcPickComposerRepo = (repo, github, computer = ncThisComputer(), remember = false) => {
+window.orcComposerTarget = () => homeShowing() ? ncRemote?.computer || (ncManualComputer ? thisComputer() : null) : null;
+window.orcPickComposerRepo = (repo, github, computer = thisComputer(), remember = false) => {
   const slug = githubRepoName(repo.name);
   if (!slug) return;
   return ncChooseLaunchProject({ computer, origin: { name: slug.split('/')[1], githubRepo: slug }, github: { data: github, repo }, manual: true, remember });
@@ -1793,7 +1788,7 @@ function ncChangeComputer(computer, modelChoice = null) {
 function ncOfferRecovery(destination, github, switching) {
   if (!homeShowing() || switching) return;
   if (destination.matches?.length) ncRecovery()?.run();
-  else if (github !== undefined && ncRecovery()?.clone) ncCloneRepo(ncRemote?.computer || ncThisComputer(), ncDraftOrigin().githubRepo, github);
+  else if (github !== undefined && ncRecovery()?.clone) ncCloneRepo(ncRemote?.computer || thisComputer(), ncDraftOrigin().githubRepo, github);
 }
 
 function ncComparableChoices() {
@@ -1818,7 +1813,7 @@ function ncWantedChoices() {
 export async function ncChooseLaunchProject({ computer, project, key, cloneRepo, origin: named, github,
     noProject = false, retrying = false, restored = false, manual = false, switching = false, chooseFolder = false, remember = false, modelChoice = null }) {
   if (ncBusy) return;
-  computer ||= ncThisComputer();
+  computer ||= thisComputer();
   const origin = named || ncDraftOrigin() || { name: '' };
   const exact = project?.checkoutKey;
   if (exact && (project.launchKey || project.githubRepo)) ncChosenFolders.set(ncFolderKey(computer, project), exact);
@@ -1924,6 +1919,9 @@ document.addEventListener('orc:launch-catalogs', event => {
   ncRouteProject();
 });
 window.addEventListener('orc-plugins-changed', () => ncSyncComposer?.());
+// A parked Mac page or a history restore can return without rebuilding Home.
+window.addEventListener('orc-computer', ncRetireMovedDraft);
+window.addEventListener('pageshow', event => { if (event.persisted) ncRetireMovedDraft(); });
 
 function matchesLaunchKey(project, key) {
   return key && (project.launchKey === key || project.checkoutKey === key);
@@ -2188,24 +2186,29 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
     hint: id => referenceHint(id, ncWholeRun?.item.name || ncRemote?.computer.name),
   } });
   bindPromptComposer(prompt);
-  bindLogReview(prompt, () => {
+  const pasteDestination = () => {
     const project = ncDraftOrigin();
     const name = project?.name || 'No project';
     if (ncWholeRun) return {
       key: [ncWholeRun.item.id, ncWholeRun.selection, ncWholeRepo()],
+      elsewhere: ncWholeRun.item.name,
       label: [name, ncWholeRun.item.name, ncWholeMode()?.label],
     };
-    const computer = ncRemote?.computer || ncThisComputer();
+    const computer = ncRemote?.computer || thisComputer();
     const planner = ncSelection.plannerLaunch;
     const { agent, model } = planner || ncSelection.value;
     const provider = knownAgentLabel(agent);
     const modelName = picker.modelNameFor?.(agent, model) || model || provider;
+    const external = ncExternalIntent();
     return {
       key: [computer.id, ncLaunchProject(), project?.launchKey, ncComparableChoices(), planner],
+      elsewhere: ncRemote?.computer.name || (external?.cloud && external.external.externalRun.cloudLabel),
       label: [name, computer.name, ncSelection.evals ? 'Evals (multiple agents)' : ncSelection.orchestration ? 'Orchestrate' : '',
         !modelName.startsWith(provider) && provider, modelName],
     };
-  });
+  };
+  bindPastedSecrets(prompt, pasteDestination);
+  bindLogReview(prompt, pasteDestination);
   const syncReport = bindPrivateReport(prompt);
   bindDictation(prompt, {
     owner: ncCurrentProject, changed: () => ncSyncComposer?.(), speech: event => ncAssistant?.speech(event),
@@ -2225,7 +2228,7 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
       import('./mobile-assistant.js'), loadStyles(['/mobile-assistant.css']),
     ]).then(([{ mountMobileAssistant }]) => {
       ncAssistant = mountMobileAssistant(view, ncSelection, {
-        current: () => ncRemote?.computer || ncThisComputer(),
+        current: () => ncRemote?.computer || thisComputer(),
         context: () => ({ origin: ncDraftOrigin(), local: ncLocalContext(prompt) || window.orcTextareaHasAttachments?.(prompt) }),
         switchTo: ncChangeComputer,
         start: options => {
@@ -2364,7 +2367,7 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
     }
   });
   ncChooseComputer = (item, focus = false) => {
-    const current = item.id === (ncRemote?.computer || ncThisComputer()).id;
+    const current = item.id === (ncRemote?.computer || thisComputer()).id;
     // Editing the slider accepts the effort alone. Keep the computer's model
     // when Amp had to offer a substitute and the picker stayed untouched.
     const mode = ncWholeRun && (ncWholeRun.fallback
@@ -2394,7 +2397,7 @@ function buildNewConversation(view, presetAgent, { restorePick = true } = {}) {
     if (focus) ncFocusPrompt();
   };
   refreshLaunchPicker = mountLaunchPicker({
-    id: 'nc-laptop', showing: () => !$('new-view').hidden, selected: () => ncRemote?.computer,
+    id: 'nc-laptop', showing: () => !$('new-view').hidden, selected: () => ncRemote?.computer || thisComputer(),
     extra: () => ncWholeRun?.item || ncWholeOption(), whole: () => ncWholeRun?.item, copies: ncPickerCopies,
     includeAll: true,
     choose(item) {
@@ -2469,7 +2472,7 @@ export async function ncFetchProjects() {
 function ncAdoptProjects(d) {
   ncProjectNames = new Map((d.projects || []).map(row => [normPath(row.path), projectName(row)]));
   ncConfigCache = d.config || null;
-  ncSelfName = d.selfName || '';
+  setSelfName(d.selfName);
   globalThis.ORC_STARTED_RUN_BACKGROUND = ncConfigCache?.ui?.startedRun === 'background';
   ncLaunchEffort = d.launchEffort || {};
   ncAgentAccounts = agentAccountsMap(d);
@@ -2612,11 +2615,16 @@ async function loadNewConvProjects() {
       ncHome?.reset();
       ncRestoreDraft(incomingDraft.draft);
       ncStoreRevisions(payload.revisions);
+      const revision = Array.isArray(payload.revisions) && payload.revisions.at(-1);
+      if (revision && ncMatchesSavedDraft(payload.draft.text, payload.draft.attachments)) {
+        await draftReceipt(revision, true);
+      }
     } else {
       ncRestorePick(ncSavedPick());
     }
     prompt.readOnly = false;
     ncSetBusy(false);
+    if (generation !== ncProjectsLoadGeneration) return;
     if (ncRemote?.held) return ncReconnect();
   }
   if (ncProjectsCache.length) {
@@ -2651,13 +2659,13 @@ async function loadNewConvProjects() {
     }
     if (ncMissingProject) {
       ncMissingProject.checking = false;
-      ncAskFallback(`Couldn’t load projects on ${ncThisComputer().name}.`);
+      ncAskFallback(`Couldn’t load projects on ${thisComputer().name}.`);
     }
     if (incomingDraft) {
       incomingDraft = null;
-      if (!ncMissingProject) launchNotice('Couldn’t load projects. Reopen New conversation to retry or switch back with your draft.');
+      if (!ncMissingProject) launchNotice('Couldn’t load projects. Reopen New run to retry or switch back with your draft.');
     }
-    sel.setCustomSelectStatus?.("Couldn’t load projects — reopen New conversation to retry");
+    sel.setCustomSelectStatus?.("Couldn’t load projects — reopen New run to retry");
     if (!$('nc-project-name')?.textContent) ncRenderHeader('', { settled: true });
     ncSyncComposer?.();
   }
@@ -2722,10 +2730,13 @@ function ncApplyProjects(projects, { provisional = false } = {}) {
   // you last worked in for the next New conversation.
   if ((!provisional || has(wanted)) && wanted !== '') ncSaveProject(target);
   // A switch applies the cached list and then the fresh one. Rebuilding
-  // <orc-select> also rebuilds its native select and every menu item.
+  // <orc-select> also rebuilds its native select and every menu item, 100 ms
+  // for 85 projects. Nothing shows this one, so a new order, which every new
+  // run brings, is no reason to.
   const options = sel.children;
-  const sameList = options.length === projects.length + 1 && projects.every(({ path }, i) =>
-    options[i].value === path && options[i].textContent === ncProjectName(path));
+  const names = new Map(Array.from(options, option => [option.value, option.textContent]));
+  const sameList = options.length === projects.length + 1
+    && projects.every(({ path }) => names.get(path) === ncProjectName(path));
   if (!sameList) {
     // "No project" comes last so a real checkout stays the default.
     sel.innerHTML = projects.map(p => {
@@ -2972,6 +2983,9 @@ function ncSavedAttachments() {
     return Array.isArray(saved) ? saved.filter(reference => typeof reference === 'string') : [];
   } catch (e) { return []; }
 }
+function ncMatchesSavedDraft(text, attachments = []) {
+  return text === ncSavedDraft() && JSON.stringify(attachments) === JSON.stringify(ncSavedAttachments());
+}
 // A draft for No project stays there when you come back to it, or reload. An
 // empty composer opens on the project you last worked in.
 const NC_DRAFT_NO_PROJECT_KEY = 'orcComposerDraftNoProject';
@@ -3020,9 +3034,7 @@ function ncSaveDraft(text, attachments = []) {
     if (!text && !attachments.length) localStorage.removeItem(NC_REVISIONS_KEY);
     else {
       const { sent, parents } = ncRevisions();
-      if (sent && (text !== ncSavedDraft() || JSON.stringify(attachments) !== JSON.stringify(ncSavedAttachments()))) {
-        ncStoreRevisions(parents);
-      }
+      if (sent && !ncMatchesSavedDraft(text, attachments)) ncStoreRevisions(parents);
     }
     if (!ncPendingHome) {
       const home = !$('nc-prompt')?.hasAttribute('data-private-report') && ncHome?.material;
@@ -3079,6 +3091,26 @@ function ncDepartingRevisions() {
 function ncReturningDraft(revisions) {
   const { sent } = ncRevisions();
   return typeof sent === 'string' && Array.isArray(revisions) && revisions.includes(sent);
+}
+// The other origin now owns this revision, even if it has since been sent
+// or emptied. An edit here while the receipt was in flight wins instead.
+async function ncRetireMovedDraft() {
+  const { sent } = ncRevisions();
+  if (!sent || !await draftReceipt(sent) || ncRevisions().sent !== sent) return;
+  const prompt = $('nc-prompt');
+  if (prompt) {
+    const { text, attachments, pendingAttachments } = ncDraftMaterial();
+    if (ncLocalContext(prompt) || pendingAttachments || !ncMatchesSavedDraft(text, attachments)) return;
+    ncClearSubmittedDraft(prompt);
+  } else {
+    const text = ncSavedDraft();
+    if (ncSavedHome(text) || ncSavedFollowUp(text)) return;
+    try {
+      for (const key of [NC_DRAFT_KEY, NC_DRAFT_ATTACHMENTS_KEY, NC_PICK_KEY, NC_DRAFT_NO_PROJECT_KEY, NC_REVISIONS_KEY]) {
+        localStorage.removeItem(key);
+      }
+    } catch {}
+  }
 }
 const NC_SHIP_CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
@@ -3160,7 +3192,7 @@ function ncRenderShipPreview(container, { project, projectName, queues, preview,
     change.className = 'nc-ship-change';
     change.textContent = 'Change where it goes';
     change.addEventListener('click', () => chooseDestination({ repo: project }, { change: true })
-      .catch(error => announce(error.message)));
+      .catch(error => showToast(error.message)));
     moreNodes.push(' ', change);
   }
   more.replaceChildren(...moreNodes);
@@ -3365,9 +3397,8 @@ function ncSyncIntent({ keepEffort = false } = {}) {
     else if (evalsBlocker) hint = `${evalsBlocker} · Add a candidate below`;
     else if (loadingProject) hint = 'Loading projects…';
     else if (ncRemote?.options) {
-      const here = launchLaptops.find(item => item.current)?.name || 'this computer';
       lead = (touch ? label : `Enter to ${queues ? 'queue' : verb}`) + ' on ' + ncRemote.computer.name;
-      hint = sidebarLaptop?.id === ncRemote.computer.id ? lead : `${lead} — you stay on ${here}`;
+      hint = sidebarLaptop?.id === ncRemote.computer.id ? lead : `${lead} — you stay on ${thisComputer().name}`;
     } else if (touch && intent.touchLine) {
       lead = queues ? `Queued · ${intent.line}` : intent.touchLine;
       hint = lead + notSaved;
@@ -3742,7 +3773,7 @@ function meetingLaunch(meeting, detail) {
   if (meeting) window.dispatchEvent(new CustomEvent('orc:meeting-prep', { detail: { key: meeting.key, ...detail } }));
 }
 
-// Calendar's Generate flashcard: New conversation with the meeting as a badge,
+// Calendar's Make flashcard: New conversation with the meeting as a badge,
 // so the note, model and effort are the user's to pick before Start.
 window.orcComposeMeeting = meeting => {
   if (!meeting?.key || !meeting.title) return;
@@ -3945,7 +3976,10 @@ function trackRouteLoad(result) {
   }
   routeLoading = true;
   return result.finally(() => {
-    if (gen === routeLoadGen) routeLoading = false;
+    if (gen !== routeLoadGen) return;
+    routeLoading = false;
+    // A page that could not load leaves the main area empty, and says why in a toast.
+    if ($('empty')?.hidden === false) setMainPlaceholder();
   });
 }
 if (typeof window !== 'undefined') window.addEventListener('orc-plugins-changed', () => {
@@ -4267,7 +4301,13 @@ export function route(event) {
       if (ncHandoff.prompt !== null) prefillNewConversation(ncHandoff.prompt, null, null, ncHandoff.project);
       else if (ncHandoff.project) ncPrefillProject = ncHandoff.project;
     }
-    showNewConversation(decodeURIComponent(hash.slice(4)) || null, focusDestination);
+    const show = () => showNewConversation(decodeURIComponent(hash.slice(4)) || null, focusDestination);
+    if (ncRevisions().sent) {
+      return trackRouteLoad(ncRetireMovedDraft().then(() => {
+        if (location.hash.slice(1) === hash) show();
+      }));
+    }
+    show();
     return;
   }
   hideNewConversation();
@@ -4309,6 +4349,9 @@ export function route(event) {
       sidebarActivated,
     });
     setFocusRunDestination(false);
+  } else {
+    // Nothing to open, such as once the run on screen is deleted: ask for a run, not for what the page first waited for.
+    setMainPlaceholder();
   }
 }
 
@@ -4702,8 +4745,6 @@ let runsPushedByServer = false;
 let lastRunsPollAt = 0;
 export const runsPushedLive = () => runsPushedByServer;
 export const runPollFallbackDue = (ms) => Date.now() - lastRunsPollAt >= ms;
-$('ui-stale-reload').addEventListener('click', () => location.reload());
-
 // Orc.app's page reads as hidden whenever its window is minimised, on another
 // Space or covered. This poll is what notices a run became ready and plays its
 // sound, so a hidden page keeps polling at this slower pace instead of stopping.
@@ -4883,10 +4924,9 @@ export async function refresh({ force = false, openingHash, onFresh, signal, rea
         if (runs.length) open('new');
         else firstPage().then(open);
       } else if (!newConvInited || $('new-view').hidden || prevHash !== location.hash.slice(1)) {
+        // A plugin's page and Settings load after the list, so the wait for them has its own words.
         $('empty').hidden = false;
-        if (typeof renderEmptyStateSlot === 'function') {
-          renderEmptyStateSlot($('empty'), { kind: 'no-run', message: 'Select a run', hasDiff: false, runId: null });
-        }
+        setMainPlaceholder({ message: 'Loading…', loading: true, late: true });
         openingInitialView = true;
         route();
       }

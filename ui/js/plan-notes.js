@@ -1418,7 +1418,7 @@ export function mountDocumentNotes({ root, dock, runId, meta, source, changed, c
       notes.error = error;
     }
     if (alive) paint();
-    announce(error ? `Message not sent: ${error}` : mine.launched ? 'Started a new conversation' : mine.queued ? 'Message queued' : 'Message sent');
+    announce(error ? `Message not sent: ${error}` : mine.launched ? 'Started a new run' : mine.queued ? 'Message queued' : 'Message sent');
     if (alive && mine.child) location.hash = encodeURIComponent(mine.child);
     await Promise.all([pause, error ? null : changes.refresh()]);
     settling = false;
@@ -1432,7 +1432,7 @@ export function mountDocumentNotes({ root, dock, runId, meta, source, changed, c
     if (!said) return null;
     const { agent, working } = changes.box();
     if (working && !said.sending) said.worked = true;
-    const state = said.sending ? 'Sending' : said.launched ? 'Started a new conversation' : working ? `${agent} is working` : said.worked ? `${agent} replied` : said.queued ? 'Message queued' : 'Message sent';
+    const state = said.sending ? 'Sending' : said.launched ? 'Started a new run' : working ? `${agent} is working` : said.worked ? `${agent} replied` : said.queued ? 'Message queued' : 'Message sent';
     return { state, text: said.text, busy: said.sending || (working && !said.launched),
       href: said.child ? `#${encodeURIComponent(said.child)}` : changes.chatHash };
   }

@@ -3,6 +3,7 @@
 // page inside it all move it the way they do everywhere else.
 import { announce, toast } from '/js/core.js';
 import { reducedMotion } from '/js/motion.js';
+import { bindZoom, Transform, zoomAround } from '/js/zoom.js';
 import { icon } from './parts.js';
 import { COLOURS, KINDS, pieceEditor, pieceHtml, pieceName, saysSomething, WRITTEN } from './pieces.js';
 
@@ -102,26 +103,32 @@ export function openBoard({ host, signal, pages, change, keepPicture, ask }) {
     percent.textContent = `${Math.round(zoom * 100)}%`;
     placeTools();
   }
+  // Native scroll owns pan. Read it afresh, including any change of origin.
+  function camera() {
+    return new Transform(zoom, -scroller.scrollLeft, -scroller.scrollTop).translate(-origin.x, -origin.y);
+  }
   /** The place on the board under a point of the window. */
   function at(clientX, clientY) {
     const box = scroller.getBoundingClientRect();
-    return { x: (clientX - box.left + scroller.scrollLeft) / zoom + origin.x, y: (clientY - box.top + scroller.scrollTop) / zoom + origin.y };
+    const [x, y] = camera().invert([clientX - box.left, clientY - box.top]);
+    return { x, y };
   }
   /** The part of the board on screen. */
   function view() {
-    return { x: scroller.scrollLeft / zoom + origin.x, y: scroller.scrollTop / zoom + origin.y, w: scroller.clientWidth / zoom, h: scroller.clientHeight / zoom };
+    const [x, y] = camera().invert([0, 0]);
+    return { x, y, w: scroller.clientWidth / zoom, h: scroller.clientHeight / zoom };
   }
   function lookAt(x, y, smooth) {
     scroller.scrollTo({ left: (x - origin.x) * zoom, top: (y - origin.y) * zoom, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
   }
   function zoomTo(next, clientX, clientY) {
     const box = scroller.getBoundingClientRect();
-    const [px, py] = [clientX ?? box.left + box.width / 2, clientY ?? box.top + box.height / 2];
-    const under = at(px, py);
-    zoom = clamp(next, ZOOM.least, ZOOM.most);
-    if (Math.abs(zoom - 1) < .02) zoom = 1;
+    const x = clientX == null ? box.width / 2 : clientX - box.left;
+    const y = clientY == null ? box.height / 2 : clientY - box.top;
+    const to = zoomAround(camera(), Math.abs(next - 1) < .02 ? 1 : clamp(next, ZOOM.least, ZOOM.most), x, y);
+    zoom = to.k;
     layout();
-    lookAt(under.x - (px - box.left) / zoom, under.y - (py - box.top) / zoom);
+    lookAt(to.invertX(0), to.invertY(0));
     keepView();
   }
   function show(box, most) {
@@ -529,20 +536,9 @@ export function openBoard({ host, signal, pages, change, keepPicture, ask }) {
 
   // ---- Zooming ----
 
-  host.addEventListener('wheel', event => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    zoomTo(zoom * Math.exp(-clamp(event.deltaY, -50, 50) * .01), event.clientX, event.clientY);
-  }, { passive: false });
-  // A trackpad's pinch in Orc.app and Safari.
-  let pinched = 1;
-  host.addEventListener('gesturestart', event => {
-    event.preventDefault();
-    pinched = zoom;
-  });
-  host.addEventListener('gesturechange', event => {
-    event.preventDefault();
-    zoomTo(pinched * event.scale, event.clientX, event.clientY);
+  bindZoom(host, {
+    signal, meta: true, scale: () => zoom,
+    zoomBy: (by, point) => zoomTo(zoom * by, point.clientX, point.clientY),
   });
 
   // ---- Keys ----

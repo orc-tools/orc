@@ -171,31 +171,54 @@ class Sync:
         else:
             vault_store._write(target, data, key=self.store._key() if self.d1.saved() else None)
 
-    def _base(self, slug, path):
+    def _base(self, slug, path, expected_sha):
+        # A fresh join has no shared history, even if another service left a base here.
+        if not expected_sha:
+            return None
         try:
             target = self._base_path(slug, path)
-            return self.store._rb(target) if self.d1.saved() else target.read_bytes()
+            data = self.store._rb(target) if self.d1.saved() else target.read_bytes()
+            return data if _sha(data) == expected_sha else None
         except OSError:
             return None
 
     # ---------- What Orc shows and changes ----------
 
-    def available(self):
+    def available(self, *, existing=False):
         db = self.d1.saved()
-        return bool(db.get('ready') and self.d1.allowed()) if db else cloud_worker.configured(self.config_dir)
+        if db:
+            return bool(db.get('ready') and self.d1.allowed())
+        signed_in, own = cloud_worker.worker_urls(self.config_dir)
+        return existing if signed_in else bool(own)
+
+    def _worker_destination(self):
+        """An older Orc sign-in can keep syncing, but cannot take new vaults."""
+        if self.d1.saved():
+            return None
+        signed_in, own = cloud_worker.worker_urls(self.config_dir)
+        if own and not signed_in:
+            return own
+        if self._global()['deletes']:
+            raise vault_store.VaultError(409, 'Vault deletions are waiting to sync. Finish syncing them with the '
+                                         'original account before setting up Cloudflare.', 'worker_in_use')
+        if any(self._vault(slug)['enabled'] for slug in self.store.slugs()):
+            raise vault_store.VaultError(409, 'Let your vaults finish syncing with the old account. Then turn off sync '
+                                         'in each vault’s Settings → Other devices. Local copies stay here.', 'worker_in_use')
+        if signed_in and own:
+            raise vault_store.VaultError(409, 'Both an older Orc account and a personal Worker are configured. '
+                                         'Check which Worker to keep before switching storage.', 'worker_in_use')
+        return None
 
     def destination(self):
-        if not self.d1.saved() and cloud_worker.configured(self.config_dir):
-            if cloud_worker.read_config(self.config_dir).get(cloud_worker.ACCOUNT_KEY):
-                raise vault_store.VaultError(409, 'This computer already syncs through a legacy Orc account. Disconnect it before setting up personal storage.')
-            return {'configured': True, 'worker': cloud_worker.url(self.config_dir)}
+        worker = self._worker_destination()
+        if worker:
+            return {'configured': True, 'worker': worker}
         return self.d1.status()
 
     def setup(self, account):
         with self.lock:
-            if not self.d1.saved() and (cloud_worker.configured(self.config_dir) or self._global()['deletes']
-                                       or any(self._vault(slug)['enabled'] for slug in self.store.slugs())):
-                raise vault_store.VaultError(409, 'Reconnect the personal Worker already used for vaults.')
+            if self._worker_destination():
+                raise vault_store.VaultError(409, 'Vaults already use your personal Cloudflare Worker.', 'worker_in_use')
             try:
                 self.d1.setup(account)
             except cloud_worker.WorkerError as error:
@@ -204,7 +227,7 @@ class Sync:
 
     def status(self, slug):
         state, glob = self._vault(slug), self._global()
-        return {"available": self.available(), "enabled": state["enabled"], "lastSync": glob["lastSync"],
+        return {"available": self.available(existing=state["enabled"]), "enabled": state["enabled"], "lastSync": glob["lastSync"],
                 **({'d1': True} if self.d1.saved().get('ready') else {}),
                 "error": state["error"] or glob["error"], "redeploy": glob["redeploy"], "tooLarge": state["tooLarge"],
                 "remote": not state["enabled"] and slug in glob["remote"]}
@@ -298,7 +321,7 @@ class Sync:
             glob = self._global()
             self._snapped = set()
             try:
-                if not self.available():
+                if not self.available(existing=True):
                     return glob
                 self._push_deletes(glob)
                 self._pull(glob)
@@ -439,7 +462,7 @@ class Sync:
             # Changed there and removed here: the change is kept.
             result = theirs
         elif path.lower().endswith(MERGED):
-            result = merge(self._base(slug, path), ours, theirs)
+            result = merge(self._base(slug, path, known.get("sha")), ours, theirs)
         else:
             result = theirs
         if result is not ours and result != ours:
@@ -590,7 +613,7 @@ class Sync:
     def watch(self, stop, may_run):
         """Sync every minute, and soon after a change here, while ``may_run``."""
         while not stop.is_set():
-            if may_run() and self.available():
+            if may_run() and self.available(existing=True):
                 with contextlib.suppress(Exception):
                     before = self._global()['after']
                     if self.run()['after'] != before:

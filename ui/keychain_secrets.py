@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import getpass
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -18,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import windows_host
 
@@ -27,6 +29,7 @@ REQUESTS_FILE = "secret-requests.json"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 VALUE_MAX = 4096
 REASON_MAX = 300
+KEEP_MINUTES_MAX = 30 * 24 * 60
 # `security find-generic-password -w` prints any other password as hex, so a
 # command reading it back would get the wrong value.
 PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]+")
@@ -69,8 +72,8 @@ def validate_value(value):
     return value
 
 
-def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def _now(minutes=0):
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _quoted(text):
@@ -215,7 +218,51 @@ def saved(config_dir):
                   key=lambda entry: entry["name"].lower())
 
 
-def remember(config_dir, name, *, run_id=None):
+def _check(value, salt):
+    return salt + ":" + hashlib.sha256((salt + value).encode()).hexdigest()
+
+
+def expiry(value, minutes):
+    """What `remember` records for a secret Orc deletes after `minutes`. The
+    salted check lets `expire` tell that secret from a later one of its name."""
+    if type(minutes) is not int or not 0 < minutes <= KEEP_MINUTES_MAX:
+        raise SecretError("Keep a secret for 1 minute to 30 days.")
+    return {"expiresAt": _now(minutes), "check": _check(value, secrets.token_hex(16))}
+
+
+def expire(config_dir):
+    """Delete the secrets whose time is up and return their names. One replaced
+    since, in Orc or by hand, is kept and no longer expires."""
+    gone = []
+    now = _now()
+    for entry in saved(config_dir):
+        if not (isinstance(entry.get("expiresAt"), str) and entry["expiresAt"] <= now):
+            continue
+        name = entry["name"]
+        try:
+            value = read(name)
+            check = str(entry.get("check"))
+            ours = value is not None and hmac.compare_digest(check, _check(value, check.split(":")[0]))
+            if ours:
+                delete(name)
+        except (SecretError, OSError, subprocess.SubprocessError):
+            continue  # A locked store is asked again next time.
+        keep = value is not None and not ours
+        with _locked(config_dir, ".secrets.lock"):
+            path = os.path.join(config_dir, INDEX_FILE)
+            kept = []
+            for other in _read_json(path, "secrets"):
+                if other != entry:
+                    kept.append(other)
+                elif keep:
+                    kept.append({key: other[key] for key in other if key not in ("expiresAt", "check")})
+            _write_json(path, {"secrets": kept})
+        if not keep:
+            gone.append(name)
+    return gone
+
+
+def remember(config_dir, name, *, run_id=None, expires=None):
     os.makedirs(config_dir, exist_ok=True)
     with _locked(config_dir, ".secrets.lock"):
         path = os.path.join(config_dir, INDEX_FILE)
@@ -223,6 +270,7 @@ def remember(config_dir, name, *, run_id=None):
         entry = {"name": name, "savedAt": _now()}
         if run_id:
             entry["runId"] = run_id
+        entry.update(expires or {})
         _write_json(path, {"secrets": entries + [entry]})
 
 
@@ -281,6 +329,16 @@ def read_command(name):
     if windows_host.WSL or PRIVATE_FILES:
         return "orc-secret read " + validate_name(name)
     return 'security find-generic-password -a "$USER" -s %s -w' % validate_name(name)
+
+
+def reference(name, expires_at=None):
+    """What a message says in place of a key the user pasted and saved."""
+    until = ""
+    if expires_at:
+        at = datetime.fromisoformat(expires_at.replace("Z", "+00:00")).astimezone()
+        until = " until %s on %d %s" % (at.strftime("%H:%M"), at.day, at.strftime("%b"))
+    return ("%s (saved in the %s%s; use $(%s) inside the command that needs it, never print it)"
+            % (name, STORE, until, read_command(name)))
 
 
 def saved_notice(name):

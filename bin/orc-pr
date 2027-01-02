@@ -171,7 +171,7 @@ def stacked_base(repo, meta, branch, default):
     return parent
 
 
-def pr_target(repo, branch, meta, linked):
+def pr_target(repo, branch, meta, linked, *, approved=None):
     origin = command(["git", "remote", "get-url", "--push", "--all", "origin"], repo)
     slug = github_repo(origin)
     fetch_slug = github_repo(command(["git", "remote", "get-url", "origin"], repo))
@@ -186,6 +186,12 @@ def pr_target(repo, branch, meta, linked):
         # A stacked run's parent counts as landed once it reaches this PR's
         # base, which is the pinned merge branch when the project has one.
         base = stacked_base(repo, meta, branch, base) or base
+    if meta.get("ampThread"):
+        from linked_pr import verify_amp_pull
+        try:
+            verify_amp_pull(repo, meta, base, approved=approved)
+        except ValueError as error:
+            raise DeliveryError(str(error)) from error
     existing = query_open_pr(repo, branch, slug)
     if existing:
         check_pr(existing, slug)
@@ -274,13 +280,15 @@ def deliver_feedback(run_dir, meta, expected, action, post_replies, request=None
         if any(command(["git", "rev-parse", "--verify", ref], repo) != expected
                for ref in ("HEAD", f"refs/heads/{branch}")):
             raise DeliveryError("The branch moved past the reviewed commit, so nothing was pushed.")
-        pr_target(repo, branch, meta, url)
+        pr_target(repo, branch, meta, url, approved=expected)
         replaced = pushed_history.replaced_tip(repo, branch, expected)
         if replaced:
             raise DeliveryError("Nothing was pushed. " + pushed_history.refusal(branch, replaced, expected))
         push_commit(repo, branch, expected)
         build_progress.note(run_dir, repo, branch, expected, pr=int(url.rsplit("/", 1)[-1]))
         verify_delivery(repo, url, branch, expected)
+        if (meta.get("ampThread") or {}).get("prHead"):
+            meta["ampThread"]["prHead"] = expected
         publish_body_with_push(run_dir, repo, url, branch)
         feedback.update(state="pushed", pushedAt=now())
         meta["prUrl"] = url
@@ -454,7 +462,14 @@ def deliver(run_dir, args):
         if args.action and args.action != ("pr-push" if linked else "pr"):
             raise DeliveryError("the PR action changed since Ship approval")
         repo, branch, head = approved_participant(run_dir, meta, args.authority)
-        slug, base, existing = pr_target(repo, branch, meta, linked)
+        if meta.get("openedByRun") and meta.get("ampThread"):
+            import linked_pr
+            target = merge_target.chosen_branch(meta) or meta.get("defaultBranch") or "main"
+            try:
+                linked_pr.refresh_amp_return(run_dir, meta, target)
+            except ValueError as error:
+                raise DeliveryError(str(error)) from error
+        slug, base, existing = pr_target(repo, branch, meta, linked, approved=head)
         pushed_elsewhere = bool(existing) and remote_contains(repo, branch, head)
         if existing and not linked and not pushed_elsewhere:
             meta["prUrl"] = existing
@@ -469,12 +484,18 @@ def deliver(run_dir, args):
         else:
             push_commit(repo, branch, head)
         created = not existing
+        if created and meta.get("ampThread"):
+            _, _, late = pr_target(repo, branch, meta, linked)
+            if late:
+                raise DeliveryError("A PR appeared during the push. Refresh Ship before continuing.")
         if created:
             url, whole = component("ship").create_pr(command, repo, slug, base, branch, meta["title"], body, images)
             existing = check_pr(url, slug)
         build_progress.note(run_dir, repo, branch, head, pr=int(existing.rsplit("/", 1)[-1]))
         shown = verify_delivery(repo, existing, branch, head, body if created and images else None,
-                                pushed_elsewhere=pushed_elsewhere)
+                                pushed_elsewhere=pushed_elsewhere and not (meta.get("ampThread") or {}).get("prHead"))
+        if (meta.get("ampThread") or {}).get("prHead"):
+            meta["ampThread"]["prHead"] = head
         # A body opened without its screenshots is not up to date, so its
         # baseline matches nothing and the done bar offers Update PR body.
         if created:

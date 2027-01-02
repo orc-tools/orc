@@ -19,15 +19,11 @@ The protocol, which a relay keeps to:
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
-import os
 import re
 import select
 import socket
 import ssl
-import struct
 import sys
 import threading
 import time
@@ -44,7 +40,6 @@ REFUSED_CLOSE_CODES = (4401, 4403)
 # A nudge is one short JSON object; anything bigger is not from a relay.
 FRAME_MAX = 4096
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\Z")
-GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 class RelayError(Exception):
@@ -73,112 +68,47 @@ def parse_nudge(text: str) -> tuple[str, int] | None:
 
 
 class WebSocket:
-    """A bearer-authenticated client. Reads go through its own buffer, since
-    a socket file refuses every read after one times out."""
+    """A bearer-authenticated relay connection, including the TLS transport."""
 
     def __init__(self, url: str, token: str, timeout: float = CONNECT_TIMEOUT, *, user_agent="orc-pr-relay"):
+        from websocket_protocol import Protocol, Rejected
+
         parts = urlsplit(url)
         secure = parts.scheme == "wss"
         host = parts.hostname or ""
         port = parts.port or (443 if secure else 80)
-        self._buffer = b""
-        self._partial = bytearray()
-        self._opcode = None
-        raw = socket.create_connection((host, port), timeout=timeout)
+        self.sock = socket.create_connection((host, port), timeout=timeout)
         try:
-            self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
-            key = base64.b64encode(os.urandom(16)).decode()
+            if secure:
+                self.sock = ssl.create_default_context().wrap_socket(self.sock, server_hostname=host)
+            self.protocol = Protocol(self.sock.recv, self.sock.sendall, limit=FRAME_MAX)
             host_header = host if parts.port is None else "%s:%d" % (host, port)
-            self.sock.sendall((
-                "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n"
-                "Authorization: Bearer %s\r\nUser-Agent: %s\r\n\r\n"
-                % (parts.path or "/", host_header, key, token, user_agent)).encode())
-            status = self._line()
-            headers = {}
-            for _ in range(64):
-                line = self._line()
-                if not line:
-                    break
-                name, _, value = line.partition(":")
-                headers[name.strip().lower()] = value.strip()
-            code = status.split(" ")[1] if " " in status else ""
-            if code in ("401", "403"):
-                raise Refused("the relay refused this GitHub account (HTTP %s)" % code)
-            expected = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
-            if code != "101" or headers.get("sec-websocket-accept") != expected:
-                raise RelayError("the relay did not open a WebSocket (%s)" % (status or "no answer"))
+            self.protocol.upgrade(parts.path or "/", host=host_header, lines=64, line_size=8192, headers=[
+                (b"Authorization", b"Bearer " + token.encode()), (b"User-Agent", user_agent.encode()),
+            ])
+        except Rejected as error:
+            self.sock.close()
+            if error.status in (401, 403):
+                raise Refused("the relay refused this GitHub account (HTTP %s)" % error.status) from error
+            raise RelayError(str(error)) from error
         except BaseException:
-            raw.close()
+            self.sock.close()
             raise
 
-    def _fill(self) -> None:
-        chunk = self.sock.recv(16384)
-        if not chunk:
-            raise RelayError("the relay closed the connection")
-        self._buffer += chunk
-
-    def _line(self) -> str:
-        while b"\n" not in self._buffer:
-            if len(self._buffer) > 8192:
-                raise RelayError("the relay sent an unreadable answer")
-            self._fill()
-        line, _, self._buffer = self._buffer.partition(b"\n")
-        return line.rstrip(b"\r").decode("latin-1")
-
-    def _read(self, size: int) -> bytes:
-        while len(self._buffer) < size:
-            self._fill()
-        data, self._buffer = self._buffer[:size], self._buffer[size:]
-        return data
-
-    def send(self, opcode: int, payload: bytes) -> None:
-        head = bytes([0x80 | opcode])
-        size = len(payload)
-        if size < 126:
-            head += bytes([0x80 | size])
-        elif size < 65536:
-            head += b"\xfe" + struct.pack("!H", size)
-        else:
-            head += b"\xff" + struct.pack("!Q", size)
-        mask = os.urandom(4)
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
-
-    def readable(self, timeout: float) -> bool:
-        """Whether a frame has begun arriving within ``timeout`` seconds."""
-        if self._buffer or (isinstance(self.sock, ssl.SSLSocket) and self.sock.pending()):
-            return True
-        return bool(select.select([self.sock], [], [], timeout)[0])
-
-    def receive(self, *, limit: int = FRAME_MAX) -> tuple[int, bytes]:
-        """One frame. Accumulate fragmented data messages across control frames."""
-        head = self._read(2)
-        size, opcode = head[1] & 127, head[0] & 15
-        if size == 126:
-            size = struct.unpack("!H", self._read(2))[0]
-        elif size == 127:
-            size = struct.unpack("!Q", self._read(8))[0]
-        final = head[0] & 0x80
-        if head[1] & 128 or head[0] & 0x70:
-            raise RelayError("the relay sent a frame Orc does not read")
-        if opcode in (8, 9, 10) and final and size <= 125:
-            return opcode, self._read(size)
-        if (opcode not in (0, 1, 2) or (opcode == 0) != (self._opcode is not None)
-                or size + len(self._partial) > limit):
-            raise RelayError("the relay sent an invalid or oversized message")
-        if final and opcode:
-            return opcode, self._read(size)
-        self._opcode = opcode or self._opcode
-        self._partial.extend(self._read(size))
-        if not final:
-            return 0, b""
-        opcode, self._opcode = self._opcode, None
-        data, self._partial = bytes(self._partial), bytearray()
-        return opcode, data
+    def receive(self, timeout):
+        event = self.protocol.poll()
+        if event is not None:
+            return event
+        if not (isinstance(self.sock, ssl.SSLSocket) and self.sock.pending()):
+            if not select.select([self.sock], [], [], timeout)[0]:
+                return None
+        self.protocol.read_more()
+        return self.protocol.poll()
 
     def close(self) -> None:
+        self.protocol.close()
         try:
-            self.send(8, struct.pack("!H", 1000))
+            self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         try:
@@ -257,7 +187,7 @@ class Listener:
             except Refused as error:
                 self._set("refused", str(error))
                 wait = REFUSED_WAIT
-            except (OSError, RelayError, ValueError) as error:
+            except (EOFError, OSError, RelayError, ValueError) as error:
                 self._set("retrying", str(error) or type(error).__name__)
             finally:
                 with self._lock:
@@ -275,21 +205,20 @@ class Listener:
             if now - heard > SILENT_SECONDS:
                 raise RelayError("the relay went quiet")
             if now - sent >= PING_SECONDS:
-                sock.send(1, b"ping")
+                sock.protocol.send("ping")
                 sent = now
-            if not sock.readable(max(0.05, min(sent + PING_SECONDS, heard + SILENT_SECONDS) - now)):
+            event = sock.receive(max(0.05, min(sent + PING_SECONDS, heard + SILENT_SECONDS) - now))
+            if event is None:
                 continue
-            opcode, payload = sock.receive()
+            opcode, payload = event
             heard = self._clock()
             if opcode == 8:
-                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
+                code = payload
                 if code in REFUSED_CLOSE_CODES:
                     raise Refused("the relay closed with %d" % code)
                 raise RelayError("the relay closed with %d" % code)
-            if opcode == 9:
-                sock.send(10, payload)
-            elif opcode == 1:
-                nudge = self._parse(payload.decode("utf-8", "replace"))
+            if opcode == 1:
+                nudge = self._parse(payload.decode())
                 if nudge:
                     self.nudges += 1
                     try:

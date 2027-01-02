@@ -4,7 +4,7 @@ import { ncChooseLaunchProject, ncSwitchProject, refresh, reflectRunChange } fro
 import { launchCatalogState, refreshLaunchCatalogs } from './launch-picker.js';
 import { checkoutChoice, postLinked } from './linked-launch.js';
 import { fetchConfigData } from './config-data.js';
-import { launchLaptops } from './linked-runs.js';
+import { launchLaptops, thisComputerPhrase } from './linked-runs.js';
 import { isStyleLoaded, loadStyles } from './lazy-css.js';
 import { $, EDIT_ICON, isOtherComputerWindow, announce, esc, isReadOnlyRun, nativeInput, presentRun, runById, runs, searchControl, setRuns, showToast, stateText, toast, toastKept } from './core.js';
 import { beginCancel, focusControl, renderList, sidebarRunTitle, syncSettledRuns } from './filters.js';
@@ -958,7 +958,7 @@ export function openAddProject(path = '', picked = null, github = null, clone = 
     if (newMode()) return;
     renderAddProjectClone();
     if (!cloneTarget && addProjectDialog.open && picked && addProjectPicked === picked && !addProjectGithub && existingInput.value === picked.name) {
-      setAddProjectError(`Check your connection and sign in to GitHub on ${composerComputer?.name || 'this computer'}, then reopen the clone option.`);
+      setAddProjectError(`Check your connection and sign in to GitHub on ${composerComputer?.name || thisComputerPhrase()}, then reopen the clone option.`);
     } else if (!confirmClone && linkedClone && addProjectGithub && addProjectDialog.open && existingInput.value === linkedClone.repo) {
       if (!$('add-project-dir-row').hidden) $('add-project-dir').focus();
       else if (addProjectGithub.createCloneDir) $('add-project-confirm').focus();
@@ -1478,10 +1478,10 @@ export async function clearMergeQueue(id) {
     if (res.ok) state = await res.json();
   } catch { state = null; }
   // Distinguish a failed/unavailable read from a genuinely empty queue (same
-  // check the queue dialog uses) so we never announce "empty" when we couldn't look.
-  if (!state || state.state === 'unavailable') return announce('Could not load the merge queue');
+  // check the queue dialog uses) so we never say "empty" when we couldn't look.
+  if (!state || state.state === 'unavailable') return showToast('Could not load the merge queue. Try again.');
   const removable = (state.entries || []).filter(e => e.removable);
-  if (!removable.length) return announce('Merge queue is already empty');
+  if (!removable.length) return toast(state.entries?.length ? 'Nothing in the merge queue can be removed' : 'The merge queue is already empty');
   if (!confirm(`Remove ${removable.length} run${removable.length === 1 ? '' : 's'} from the merge queue?`)) return;
   let failed = 0;
   for (const e of removable) {
@@ -1490,7 +1490,8 @@ export async function clearMergeQueue(id) {
       if (!res.ok) failed++;
     } catch { failed++; }
   }
-  announce(failed ? `Cleared merge queue; ${failed} could not be removed` : 'Merge queue cleared');
+  if (failed) showToast(`Could not remove ${failed} run${failed === 1 ? '' : 's'} from the merge queue`);
+  else toast('Merge queue cleared', { tone: 'success' });
   try { await refresh({ force: true }); } catch {}
   reflectRunChange(id);
 }
@@ -1504,7 +1505,7 @@ async function openTerminal({ runId = null, project }, typed) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }).catch(() => null);
   const data = await res?.json().catch(() => null);
-  if (!res?.ok || !data) return data?.error || 'Failed to open terminal.';
+  if (!res?.ok || !data) return data?.error || 'Could not open the terminal. Try again.';
   // Only a run has a Chat to send what the command prints to.
   document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, typed: runId ? typed : '', pane: data.pane } }));
   // The terminal speaks a warning itself, and it means the command may not be there.
@@ -1513,7 +1514,7 @@ async function openTerminal({ runId = null, project }, typed) {
 }
 export async function postOpenTerminal(id, typed = '') {
   const error = await openTerminal({ runId: id }, typed);
-  if (error) announce(error);
+  if (error) showToast(error);
 }
 // Types a command into the terminal of the page on screen: its run's, or
 // outside a run the current project's.
@@ -1524,6 +1525,7 @@ export async function typeInPageTerminal(command) {
   return project ? openTerminal({ project }, command) : 'Pick a project on the home screen first. The terminal opens there.';
 }
 
+/** Runs a project's script in a new terminal tab. The caller shows the `error` it resolves to. */
 export async function postProjectScript(id, script) {
   announce(`Running ${script.name}…`);
   let res;
@@ -1534,9 +1536,7 @@ export async function postProjectScript(id, script) {
   } catch { res = null; }
   if (!res || !res.ok) {
     const msg = res ? ((await res.json().catch(() => ({}))).error) : null;
-    const error = msg || `Could not run ${script.name}.`;
-    announce(error);
-    return { ok: false, error };
+    return { ok: false, error: msg || `Could not run ${script.name}.` };
   }
   const data = await res.json();
   document.dispatchEvent(new CustomEvent('orc-open-terminal-tab', { detail: { runId: id, index: data.terminalTab, herdrTab: data.herdrTab, warning: data.warning, launchTitle: script.name } }));

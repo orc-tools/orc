@@ -1,6 +1,7 @@
 import { $, canSwipeSettle, finishSettleSwipe, showSettleSwipe } from './core.js';
 import { canDragPriority, dropPriorityDrag, endPriorityDrag, markPriorityDrop, startPriorityDrag } from './filters.js';
 import { PHONE_MEDIA } from './layout-media.js';
+import { lostRelease } from './press-hold.js';
 
 // A press on a run row can turn into two things: a pull to the left settles the
 // run, and in Priority sort a pull up or down moves it. This module owns the
@@ -98,10 +99,14 @@ function cancel(event) {
   finish(ended, null);
 }
 
+window.addEventListener('mousemove', event => {
+  // Let go where no pointerup reached the page, such as over another window.
+  // A finger's press is its own, whatever the mouse does meanwhile.
+  if (press && !touched && lostRelease(event)) cancel(event);
+});
+
 window.addEventListener('pointermove', event => {
   if (press?.id !== event.pointerId) return;
-  // Let go where no pointerup reached the page, such as over another window.
-  if (!event.buttons) return cancel(event);
   press.at = { x: event.clientX, y: event.clientY };
   if (!press.mode) {
     const mode = modeFor(press, press.at.x - press.x, press.at.y - press.y);

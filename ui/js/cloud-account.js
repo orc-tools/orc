@@ -32,15 +32,15 @@ const partHtml = key => key === 'account'
 
 export const connectHtml = () => `<div class="connect-body" data-connect>${partHtml('account')}</div>`;
 
-const cardHtml = (id, key, legend, anchor, icon, attrs = '', local = '') => `<div class="settings-card" id="${id}" data-settings-anchor="${anchor}" data-section-icon="${icon}" data-connect${attrs}>
-    <fieldset class="settings-fieldset"><legend class="settings-label">${esc(legend)}</legend><div class="connect-body">${local}${partHtml(key)}</div></fieldset></div>`;
+const cardHtml = (id, key, legend, anchor, icon, attrs = '', local = '') => `<div class="settings-card" id="${id}"${anchor ? ` data-settings-anchor="${anchor}"` : ''} data-section-icon="${icon}" data-connect${attrs}>
+    <fieldset class="settings-fieldset"><legend class="settings-label">${esc(legend)}</legend><div class="connect-body">${partHtml(key)}${local}</div></fieldset></div>`;
 
 // Local pairing stays usable even when the hosted account can't be reached.
 export const connectSettingsHtml = local => cardHtml('connect-card', 'account', 'Orc Connect', 'connect', 'connect', '', local)
   + cardHtml('connect-sync-card', 'sync', 'Settings sync', 'connect-sync', 'sync', ' hidden');
-export const devicesSettingsHtml = () => cardHtml('connect-phone-card', 'phone', 'Computers & phones', 'connect-phone', 'phone', ' hidden');
+export const devicesSettingsHtml = () => cardHtml('connect-phone-card', 'phone', 'Computers & phones', '', 'phone', ' hidden');
 
-const linkHint = 'Phones approved through your account can open all your connected computers. Wi-Fi pairing only opens this one.';
+const accessHint = 'Approved phones can open Orc on this computer from anywhere. Orc downloads and verifies Cloudflare’s connector.';
 const SYNC_LABEL = 'Sync settings and Swarm profiles';
 const usageNotice = 'By signing in, you agree to share anonymous usage data with Orc.';
 
@@ -83,14 +83,15 @@ function devicesPicture({ signedIn, remote, online, hostName, devices = [], peer
     </ul>`;
 }
 
-function accountHtml(ui, s, welcome) {
+function accountHtml(ui, s, welcome, invite, needsCode) {
   if (s.hostOnly && document.documentElement.classList.contains('orc-ios-app')) {
     return '<a href="orc-connect://choose">Choose another connection</a>';
   }
   if (s.hostOnly) return '<p class="settings-hint">Manage Orc Connect on this machine.</p>';
   if (s.unavailable) return `<p class="settings-hint">${esc(s.error)}</p>${ui.button('refresh', 'Retry')}${ui.note('account')}`;
+  if (s.credentialsLocked && !s.signedIn) return computerControls(ui, s, invite, needsCode);
   if (!s.signedIn) {
-    const button = ui.button('sign-in', 'Sign in to Orc Connect', { primary: !welcome && s.resumeAfterSignIn });
+    const button = ui.button('sign-in', 'Sign in to Orc Connect', { primary: !welcome });
     const signIn = button + ui.note('account');
     const sync = ui.switch('sync', SYNC_LABEL, s.sync, 'Starts when you sign in. If your account already has settings, they replace the ones on this computer.');
     if (s.resumeAfterSignIn) return `<div class="connect-words">
@@ -100,14 +101,14 @@ function accountHtml(ui, s, welcome) {
         ${ui.note('account')}
       </div>${sync}<p class="settings-hint connect-foot">${usageNotice}</p>`;
     const invitation = `<details data-invitation>
-          <summary>Need an invitation?</summary>
+          <summary>New to Orc Connect?</summary>
           <div class="connect-part" data-options aria-live="polite"></div>
         </details>`;
-    if (welcome) return `<p class="settings-hint">Sign in with the account you use there to link the two${s.sync ? ' and sync your settings and Swarm profiles' : ''}. ${usageNotice}</p>${signIn}${invitation}`;
+    if (welcome) return `<p class="settings-hint">Sign in with the same account${s.sync ? ' to sync your settings and Swarm profiles' : ''}. Then connect this computer in Account &amp; devices. ${usageNotice}</p>${signIn}${invitation}`;
     return `<div class="connect-intro">
         <div class="connect-words">
-          <h3>From anywhere</h3>
-          <p class="settings-hint">Invite only. Sign in to reach this computer away from home and sync settings across computers.</p>
+          <h3>Use Orc from anywhere</h3>
+          <p class="settings-hint">Sign in first, then connect this computer. If you have a computer code, use the same account as the computer that showed it.</p>
           ${signIn}
         </div>
         ${invitation}
@@ -128,15 +129,7 @@ function accountHtml(ui, s, welcome) {
     name: 'Connect Admin', facts: ['You run this service. Manage its people, invitations and access rules.'],
     actions: '<a class="settings-btn-inline" href="#settings/connect-admin" aria-label="Open Connect Admin">Open</a>',
   }));
-  return `<div class="connect-intro">
-      <div class="connect-words">
-        <h3 tabindex="-1">From anywhere</h3>
-        <p class="settings-hint">${linkHint}</p>
-        <a class="settings-btn-inline" href="#settings/account/connect-phone">${s.remote ? 'Manage devices' : 'Connect this computer'}</a>
-      </div>
-      ${devicesPicture(s)}
-    </div>
-    ${connectList(rows)}${ui.note('account')}${s.error && !s.remote ? `<p class="settings-note error">${esc(s.error)}</p>` : ''}`;
+  return `${computerControls(ui, s, invite, needsCode)}${connectList(rows)}${ui.note('account')}`;
 }
 
 const FEATURES = {
@@ -167,27 +160,66 @@ function pairingRow(ui, row) {
   });
 }
 
-function computerControls(ui, s, invite, needsCode) {
-  if (!s.remote) {
-    const connect = ui.button('confirm-computer', needsCode ? 'Connect with code' : 'Connect this computer', { primary: true, busy: 'Connecting…' });
-    if (!needsCode) return `<p class="settings-hint">Open Orc on this computer from your phone. Orc downloads and verifies Cloudflare’s connector.</p>
-      ${connect}${ui.note('remote')}`;
-    return `<p class="settings-hint">On a connected computer, choose Add computer in Account &amp; devices. Enter its code here.</p>
-      <div class="connect-line"><input type="text" data-computer-code aria-label="Computer code" placeholder="Computer code" maxlength="12" autocomplete="off" spellcheck="false">
-      ${connect}</div>${ui.note('remote')}`;
-  }
-  const show = invite && invite.expiresAt * 1000 > Date.now() && invite.user === s.userId;
-  const code = show ? `<div class="connect-line"><strong class="connect-number" translate="no">${esc(invite.code)}</strong>
-    ${ui.button('cancel-code', 'Revoke code', { busy: 'Revoking…' })}</div>
-    <p class="settings-hint">On the other computer, choose Connect this computer in Account &amp; devices. Enter this code once before ${clockText(invite.expiresAt)}.</p>`
-    : ui.button('computer-code', 'Add computer', { busy: 'Getting code…' });
-  return code + ui.note('remote');
+function retryCredentials(ui, s) {
+  return ui.button('retry-credentials', s.keychain ? 'Unlock Keychain and retry' : 'Retry access', { primary: true, busy: 'Checking access…' }) + ui.note('credentials');
 }
 
-function phoneHtml(ui, s, addPhone, invite, needsCode) {
-  const { remote, phoneUrl, online, devices = [], pairings = [], peers = [], features = {} } = s;
-  const access = computerControls(ui, s, invite, needsCode);
-  if (!remote) return access;
+function computerControls(ui, s, invite, needsCode) {
+  const expired = invite && invite.expiresAt * 1000 <= Date.now();
+  const revoke = invite && !expired ? ui.button('cancel-code', 'Revoke code', { busy: 'Revoking…' }) + ui.note('cancel-code') : '';
+  if (s.credentialsLocked) return `<div class="connect-intro">
+    <div class="connect-words">
+      <h3 tabindex="-1">${s.keychain ? 'Orc needs access to your Keychain' : 'Orc can’t read your saved credentials'}</h3>
+      <p class="settings-hint">${s.online ? 'This computer is still online, but Orc can’t renew the connection or add a computer. ' : ''}${s.keychain ? 'Unlock your login keychain in the macOS prompt.' : 'Check that your user account can access the credential store.'} No restart needed.</p>
+      ${retryCredentials(ui, s)}${revoke}
+    </div>${devicesPicture(s)}
+  </div>`;
+  if (needsCode) return `<div class="connect-intro">
+    <div class="connect-words">
+      <h3 tabindex="-1">Connect ${esc(s.hostName || 'this computer')}</h3>
+      <p class="settings-hint" id="computer-code-help">On a connected computer, open Settings → Account &amp; devices and choose <strong>Add computer</strong>. Enter its 12-character code here.</p>
+      <p class="settings-hint">${accessHint}</p>
+    </div>
+    <div class="connect-words connect-code">
+      <label>Computer code<input type="text" data-computer-code aria-describedby="computer-code-help" placeholder="XXXX XXXX XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false"${ui.pending('confirm-computer') ? ' readonly' : ''}></label>
+      <div class="connect-row-actions">${ui.button('confirm-computer', 'Connect with code', { primary: true, busy: 'Connecting…' })}${ui.button('back', 'Back', { locked: ui.pending('confirm-computer') })}</div>
+      ${ui.note('remote')}
+    </div>
+  </div>`;
+  if (invite && !expired) return `<div class="connect-intro">
+    <div class="connect-words">
+      <h3 tabindex="-1">Add another computer</h3>
+      <p class="settings-hint">On the new computer, sign in as <strong>${esc(s.login)}</strong>. In Settings → Account &amp; devices, choose <strong>Enter a code</strong>.</p>
+      <p class="settings-hint">Only use this code on a computer you trust.</p>
+    </div>
+    <div class="connect-words connect-code">
+      <div class="connect-row-actions"><strong class="connect-number" translate="no">${esc(invite.code.match(/.{4}/g).join(' '))}</strong>
+        <orc-copy-button variant="ghost" size="compact" value="${esc(invite.code)}">Copy code</orc-copy-button></div>
+      <p class="settings-hint">One use · Expires at ${clockText(invite.expiresAt)}</p>
+      ${revoke}
+    </div>
+  </div>`;
+  const title = !s.remote ? 'Use Orc from anywhere' : s.online ? 'This computer is online' : 'This computer is offline';
+  const hint = !s.remote ? accessHint : !s.online ? 'Reconnect here to restore phone access and add computers.'
+    : expired ? 'Your computer code expired. Get a new one to try again.'
+      : 'Approved phones can open all your connected computers. Add another computer with a one-time code.';
+  const actions = !s.remote
+    ? ui.button('confirm-computer', 'Connect this computer', { primary: true, busy: 'Connecting…' }) + ui.button('enter-code', 'Enter a code', { locked: ui.pending('confirm-computer') })
+    : (s.online ? ui.button('computer-code', expired ? 'Get a new code' : 'Add computer', { primary: true, busy: 'Getting code…' })
+      : ui.button('reconnect', 'Retry connection', { primary: true, busy: 'Reconnecting…' }))
+      + '<a class="settings-btn-inline" href="#settings/account/connect-phone">Manage devices</a>';
+  return `<div class="connect-intro">
+      <div class="connect-words">
+        <h3 tabindex="-1">${title}</h3>
+        <p class="settings-hint">${hint}</p>
+        <div class="connect-row-actions">${actions}</div>
+        ${ui.note('remote', s.error)}
+      </div>${devicesPicture(s)}
+    </div>`;
+}
+
+function phoneHtml(ui, s, addPhone) {
+  const { phoneUrl, devices = [], pairings = [], peers = [], features = {} } = s;
   const phones = devices.map(row => connectRow({
     name: row.name, state: connectState('Approved', 'on'), facts: [`Since ${timeText(row.at)}`],
     actions: ui.button('revoke', 'Revoke', { id: row.id, name: row.name, busy: 'Revoking…' }),
@@ -196,10 +228,7 @@ function phoneHtml(ui, s, addPhone, invite, needsCode) {
     name: row.name, state: connectState(row.online ? 'Online' : 'Offline', row.online ? 'on' : ''),
     actions: ui.button('remove-computer', 'Remove', { id: row.id, name: row.name, busy: 'Removing…' }),
   }));
-  return `${access}
-    <div class="connect-line">${connectState(online ? 'This machine is online' : 'This machine is offline', online ? 'on' : 'bad')}
-      ${online ? '' : ui.button('reconnect', 'Retry connection', { busy: 'Reconnecting…' })}</div>
-    ${s.error ? `<p class="settings-note error">${esc(s.error)}</p>` : ''}
+  return `${s.online ? '' : '<p class="settings-hint">Phone access is offline. <a href="#settings/account/connect">Check connection</a></p>'}
     ${pairings.length ? `<section class="connect-group"><h3 class="integration-heading">Waiting for your approval</h3>
       <p class="settings-hint">Approve only a matching number. This phone will have access to all your connected computers.</p>
       ${connectList(pairings.map(row => pairingRow(ui, row)))}</section>` : ''}
@@ -253,22 +282,26 @@ function encryptionImportControls(ui, peers, keyInput) {
 
 function encryptionHtml(ui, s, revealedKey, keyInput) {
   const enc = s.encryption || {};
-  const onlinePeers = (s.peers || []).filter(peer => peer.online);
+  const onlinePeers = enc.peers || [];
+  if (enc.keyMismatch || enc.error) return `<section class="connect-group" data-encryption>
+    <h3 class="integration-heading">Unlock settings sync</h3>
+    <p class="settings-hint">${enc.error ? esc(enc.error) : 'This key unlocks your synced data. You don’t need it to connect this computer.'}</p>
+    <p class="settings-hint">${onlinePeers.length ? 'Copy the key from a linked computer below.' : 'To copy the key directly, keep both linked computers awake on the same Wi-Fi.'} Or choose <strong>Show recovery key</strong> in Settings sync on a computer that already syncs, then enter it here.</p>
+    ${encryptionImportControls(ui, onlinePeers, keyInput)}${ui.note('encryption')}
+  </section>`;
   if (enc.configured) {
     return `<section class="connect-group" data-encryption>
       <h3 class="integration-heading">Data encryption</h3>
       <p class="settings-hint">Settings, instructions and personal plugin data are encrypted before storage or upload. Your key stays on your computers.</p>
       <div class="connect-line">
-        ${connectState(`Key active (${enc.keyId})`, enc.keyMismatch ? 'bad' : 'on')}
+        ${connectState(`Key active (${enc.keyId})`, 'on')}
         ${revealedKey
           ? ui.button('encryption-hide', 'Hide recovery key')
           : ui.button('encryption-reveal', 'Show recovery key', { busy: 'Reading…' })}
       </div>
-      ${enc.keyMismatch ? `<p class="settings-note error">Synced data was encrypted with another key (${esc(enc.keyMismatch)}). Import that recovery key or copy it from a linked computer.</p>` : ''}
-      ${!enc.backedUp && !revealedKey && !enc.keyMismatch ? '<p class="settings-hint">Keep a copy of your recovery key in a password manager in case you lose access to your computers.</p>' : ''}
+      ${!enc.backedUp && !revealedKey ? '<p class="settings-hint">Keep a copy of your recovery key in a password manager in case you lose access to your computers.</p>' : ''}
       ${revealedKey ? `<div class="connect-line"><code class="connect-recovery-key" translate="no">${esc(revealedKey)}</code>${ui.button('encryption-copy-text', 'Copy')}</div>
         <p class="settings-hint">Save this recovery key in your password manager. Use it on another computer if your linked computers are offline.</p>` : ''}
-      ${enc.keyMismatch ? encryptionImportControls(ui, onlinePeers, keyInput) : ''}
       ${ui.note('encryption')}
     </section>`;
   }
@@ -276,8 +309,8 @@ function encryptionHtml(ui, s, revealedKey, keyInput) {
     <h3 class="integration-heading">Data encryption</h3>
     <p class="settings-hint">Synced settings, instructions and personal plugin data are encrypted automatically before storage or upload. Your key stays only on your computers.</p>
     <div class="connect-line">
-      ${connectState(enc.keyMismatch ? `Key required (${enc.keyMismatch})` : 'Turns on automatically on sync', enc.keyMismatch ? 'wait' : '')}
-      ${!enc.keyMismatch ? ui.button('encryption-create', 'Create key now', { busy: 'Creating…' }) : ''}
+      ${connectState('Turns on automatically on sync')}
+      ${ui.button('encryption-create', 'Create key now', { busy: 'Creating…' })}
     </div>
     ${encryptionImportControls(ui, onlinePeers, keyInput)}
     ${ui.note('encryption')}
@@ -285,14 +318,19 @@ function encryptionHtml(ui, s, revealedKey, keyInput) {
 }
 
 function syncHtml(ui, s, review, revealedKey, keyInput) {
+  const toggle = ui.switch('sync', SYNC_LABEL, s.sync, 'Includes plugin install choices and preferences you choose to remember. Turning it off here leaves your other computers syncing.');
+  if (!s.sync) return toggle;
+  if (s.encryption?.credentialsLocked) return `${toggle}<p class="settings-hint">Sync is paused because Orc can’t read the saved encryption key.</p>
+    ${s.credentialsLocked ? '<a href="#settings/account/connect">Restore access in Orc Connect</a>' : retryCredentials(ui, s)}`;
+  const needsKey = s.encryption?.keyMismatch || s.encryption?.error;
   const last = s.lastSync?.at ? new Date(s.lastSync.at).getTime() : 0;
   const failed = last && s.lastSync.ok === false;
-  const state = !last ? connectState('Not synced yet')
+  const state = needsKey ? connectState('Waiting for recovery key', 'wait') : !last ? connectState('Not synced yet')
     : failed ? connectState('Couldn’t sync', 'bad')
       : connectState(Date.now() - last < JUST_NOW_MS ? 'Synced just now' : `Last synced ${timeText(s.lastSync.at)}`, 'on');
-  return `${ui.switch('sync', SYNC_LABEL, s.sync, 'Includes plugin install choices and preferences you choose to remember. Turning it off here leaves your other computers syncing.')}
-    ${s.sync ? `${instructionSyncHtml(ui, s.instructionSync, review)}${encryptionHtml(ui, s, revealedKey, keyInput)}<div class="connect-line" data-sync-state>${state}${ui.button('sync-now', failed ? 'Try again' : 'Sync now', { busy: 'Syncing…' })}</div>
-    ${failed ? `<p class="settings-note error">${esc(s.lastSync.error || 'Check your connection and try again.')}</p>` : ''}${ui.note('sync-now')}` : ''}`;
+  return `${toggle}${instructionSyncHtml(ui, s.instructionSync, review)}${encryptionHtml(ui, s, revealedKey, keyInput)}
+    <div class="connect-line" data-sync-state>${state}${ui.button('sync-now', needsKey ? 'Check again' : failed ? 'Try again' : 'Sync now', { busy: 'Syncing…' })}</div>
+    ${failed && !needsKey ? `<p class="settings-note error">${esc(s.lastSync.error || 'Check your connection and try again.')}</p>` : ''}${ui.note('sync-now')}`;
 }
 
 function invitationHtml(ui, options) {
@@ -301,11 +339,11 @@ function invitationHtml(ui, options) {
   const names = orgs.map(({ login }) => esc(login));
   const member = names.length && `active membership in ${names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names[0]}`;
   const github = accounts
-    ? `If the owner allowed your GitHub account, Connect emails an invitation to its verified primary address.${member
-      ? ` If not, GitHub checks ${member}. That second permission covers your other organizations too.` : ''}`
-    : member && `GitHub checks ${member} and your verified primary email for an invitation. Its permission covers your other organizations too.`;
-  return `${github ? `<p class="settings-hint">${github}</p>${ui.button('github', 'Check GitHub')}` : ''}
-    ${options.requests ? `<p class="settings-hint">Enter your email in your browser for the owner to review.</p>${ui.button('request', 'Request access')}` : ''}`;
+    ? `If the owner allowed your GitHub account, sign in and choose Continue with GitHub.${member
+      ? ` If not, GitHub checks ${member}. That permission covers your other organizations too.` : ''}`
+    : member && `Sign in and choose Continue with GitHub. GitHub checks ${member} and your verified primary email. Its permission covers your other organizations too.`;
+  return `${github ? `<p class="settings-hint">${github}</p>` : ''}
+    ${options.requests ? `<p class="settings-hint">${github ? 'Or ask' : 'Ask'} to join by email. Once the owner approves it, sign in with that address.</p>${ui.button('request', 'Request access')}` : ''}`;
 }
 
 const SWITCH_PROGRESS = {
@@ -313,7 +351,6 @@ const SWITCH_PROGRESS = {
 };
 const BROWSER_STEPS = {
   'sign-in': 'Finish signing in using your browser.',
-  github: 'Check your email for an invitation, then sign in.',
   request: 'Finish your request in your browser.',
 };
 // An instant answer still shows that something happened.
@@ -344,6 +381,7 @@ export function mountConnect(host) {
   const part = name => host.querySelector(`[data-connect] [data-part="${name}"]`);
   const account = part('account');
   let signInAttempt = 0;
+  let previous;
   let invite;
   let entered = null;
   let review;
@@ -365,9 +403,21 @@ export function mountConnect(host) {
   function paint(how) {
     const s = cloudAccountStatus();
     if (!s) return;
+    if (previous?.userId !== s.userId || !s.signedIn) {
+      entered = null;
+      revealedKey = '';
+      recoveryInput = null;
+    }
+    if (previous?.userId !== s.userId || previous?.online !== s.online || previous?.credentialsLocked !== s.credentialsLocked) {
+      ui.say('remote', '');
+      ui.say('credentials', '');
+    }
+    previous = s;
+    if (s.remote) entered = null;
+    if (invite && (!s.remote || invite.user !== s.userId || s.peers?.some(peer => !invite.known.has(peer.id)))) invite = null;
     // Someone reading how to join keeps their place while sign-in is checked.
-    const reading = !s.signedIn && !s.unavailable && account.querySelector('[data-invitation][open]');
-    if (!reading) ui.paint(account, accountHtml(ui, s, welcome), how);
+    const reading = !s.credentialsLocked && !s.signedIn && !s.unavailable && account.querySelector('[data-invitation][open]');
+    if (!reading) ui.paint(account, accountHtml(ui, s, welcome, invite, entered !== null), how);
     else if (how?.force === 'account') {
       // The sync choice they just made may not have saved.
       const sync = account.querySelector('orc-switch[data-action="sync"]');
@@ -375,22 +425,22 @@ export function mountConnect(host) {
     }
     account.querySelector('[data-invitation]')?.addEventListener('toggle', showInvitations);
     if (welcome) return;
-    if (!s.signedIn) { invite = null; revealedKey = ''; recoveryInput = null; }
-    if (!s.signedIn || s.remote) entered = null;
-    if (invite && s.peers?.some(peer => !invite.known.has(peer.id))) invite = null;
     if (!s.signedIn || !s.sync || review?.id !== s.instructionSync?.review) review = null;
     const open = addPhone ?? !(s.devices?.length || s.pairings?.length);
-    for (const [name, html] of Object.entries({ phone: phoneHtml, sync: () => syncHtml(ui, s, review, revealedKey, recoveryInput) })) {
-      part(name).closest('.settings-card').hidden = !s.signedIn;
-      ui.paint(part(name), s.signedIn ? html(ui, s, open, invite, entered !== null) : '', how);
-    }
-    const input = part('phone').querySelector('[data-computer-code]');
+    const phones = part('phone').closest('.settings-card');
+    phones.hidden = !s.signedIn || !s.remote;
+    // Links into phone setup land on the prerequisite until this computer joins.
+    delete (phones.hidden ? phones : account).dataset.settingsAnchor;
+    (phones.hidden ? account : phones).dataset.settingsAnchor = 'connect-phone';
+    part('sync').closest('.settings-card').hidden = !s.signedIn;
+    ui.paint(part('phone'), phones.hidden ? '' : phoneHtml(ui, s, open), how);
+    ui.paint(part('sync'), s.signedIn ? syncHtml(ui, s, review, revealedKey, recoveryInput) : '', how);
+    const input = account.querySelector('[data-computer-code]');
     if (input && input.value !== entered) input.value = entered;
     const keyField = part('sync').querySelector('[data-recovery-key]');
     if (keyField && recoveryInput !== null && keyField.value !== recoveryInput) keyField.value = recoveryInput;
     // The page's list of sections marks Computers & phones while one waits to be approved.
     const waiting = s.signedIn ? (s.pairings || []).filter(row => row.expiresAt * 1000 > Date.now()).length : 0;
-    const phones = part('phone').closest('.settings-card');
     if (waiting) phones.dataset.sectionNeed = waiting === 1 ? 'A phone is waiting for your approval.' : `${waiting} phones are waiting for your approval.`;
     else delete phones.dataset.sectionNeed;
     const image = part('phone').querySelector('[data-phone-qr]:not([src])');
@@ -409,11 +459,11 @@ export function mountConnect(host) {
     if (!details.open || details.dataset.asked) return;
     details.dataset.asked = '1';
     const options = details.querySelector('[data-options]');
-    options.textContent = 'Checking invitation options…';
+    options.textContent = 'Checking how to join…';
     try {
       const rules = await connectApi('/options');
       options.innerHTML = rules.org || rules.accounts || rules.requests ? invitationHtml(ui, rules)
-        : '<p class="settings-hint">Ask the owner for an invitation, then open the link in your email.</p>';
+        : '<p class="settings-hint">Ask the owner to let you in, then sign in.</p>';
     } catch (error) {
       options.textContent = error.message;
       delete details.dataset.asked;
@@ -454,16 +504,27 @@ export function mountConnect(host) {
     'keep-local': id => useCopy(id, 'local'),
     'keep-remote': id => useCopy(id, 'remote'),
     refresh: () => ({ at: 'account', work: async () => { await loadCloud(); } }),
+    'retry-credentials': () => ({ at: 'credentials', work: async () => {
+      const status = await connectApi('/retry-credentials', {});
+      ui.say('account', '');
+      ui.say('encryption', '');
+      publishCloud(status);
+      if (status.encryption?.credentialsLocked) throw new Error(status.encryption.error);
+    } }),
     'computer-code': () => ({ at: 'remote', work: async () => {
       const { userId: user, peers = [] } = cloudAccountStatus();
-      invite = { ...await connectApi('/computer-code', {}), user, known: new Set(peers.map(peer => peer.id)) };
+      const result = await connectApi('/computer-code', {});
+      if (!/^[0-9a-f]{12}$/i.test(result.code) || !Number.isFinite(result.expiresAt)) throw new Error('Orc couldn’t get a computer code. Try again.');
+      invite = { ...result, user, known: new Set(peers.map(peer => peer.id)) };
     } }),
-    'cancel-code': () => ({ at: 'remote', work: async () => {
+    'cancel-code': () => ({ at: 'cancel-code', work: async () => {
       await connectApi('/computer-code', { cancel: true });
       invite = null;
     } }),
     'confirm-computer': () => ({ at: 'remote', work: async () => {
-      const body = entered === null ? { first: true } : { code: entered.trim() };
+      const code = entered?.replace(/[\s-]/g, '').toUpperCase();
+      if (entered !== null && !/^[0-9A-F]{12}$/.test(code)) throw new Error('Enter all 12 characters from Add computer. Use 0–9 and A–F.');
+      const body = entered === null ? { first: true } : { code };
       const status = await connectApi('/remote', { enabled: true, ...body });
       if (status.codeRequired) {
         entered = '';
@@ -529,15 +590,19 @@ export function mountConnect(host) {
     const control = event.target.closest('[data-connect] [data-action]:not([disabled])');
     if (!control || control.closest('#link-card')) return;
     const { action, id } = control.dataset;
-    if (action === 'add-phone') {
+    if (action === 'enter-code' || action === 'back') {
+      entered = action === 'enter-code' ? '' : null;
+      ui.say('remote', '');
+      paint();
+      account.querySelector('[data-computer-code], [data-action="enter-code"]')?.focus();
+    } else if (action === 'add-phone') {
       addPhone = !control.parentElement.open;
     } else if (Object.hasOwn(BROWSER_STEPS, action)) {
       ui.run(control, () => openBrowser(action, control), { at: 'account', doing: 'Opening your browser…', tone: 'busy' });
     } else if (Object.hasOwn(BUTTONS, action)) {
       const { at, work, done } = BUTTONS[action](id);
-      const first = action === 'confirm-computer' && entered === null;
-      ui.run(control, work, { at, done, failed: loadCloud }).then(ok => {
-        if (ok && first) host.querySelector('[data-computer-code]')?.focus();
+      ui.run(control, work, { at, done, failed: loadCloud }).then(() => {
+        if (action === 'confirm-computer' || action === 'retry-credentials') account.querySelector('[data-computer-code]')?.focus();
       });
     }
   });

@@ -163,7 +163,7 @@ export function followRuns(composer, className, changed) {
     if (!sessions) return;
     const count = sessions.filter(({ state }) => isAwake(state)).length, computers = composer.countedComputers();
     number.data = count + (count === 1 ? ' active run' : ' active runs');
-    scope.textContent = computers.length === 1 && computers[0].current ? ' on this computer'
+    scope.textContent = computers.length === 1 && computers[0].current ? ' on ' + computers[0].phrase
       : ' on ' + computers.length + (computers.length === 1 ? ' computer' : ' computers');
     changed?.(count, line);
   }

@@ -1,0 +1,9 @@
+{
+  "module": "asn1crypto",
+  "wheel": "asn1crypto-1.5.1-py2.py3-none-any.whl",
+  "wheelSha256": "db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67",
+  "requires": [],
+  "bytes": 102446,
+  "sha256": "59d857a43f1c6d85f541dd0b80cc4c330cfbc56cb26a2752f952313832d7a397",
+  "licenseSha256": "128cf161abada216a9cdc1c5190846be42c1f651fa4f847f1cc0960f5e00d927"
+}

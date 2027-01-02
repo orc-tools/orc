@@ -529,6 +529,7 @@ Shadow-DOM `part` names exposed on `<orc-*>` design-system and composer controls
 | `[data-nav-position]` | On <html>: always left. On a wide window outside Focus mode the nav sits on a rail beside the run list, which then ends --nav-rail-width further right |
 | `[data-orc-shot]` | On <html> while Orc's own screenshots are taken; hold animations still |
 | `[data-animations-off]` | On <html> while Disable animations is on; hold animations still and hide motion that only decorates |
+| `[data-home-still]` | On #new-view while home screen animation is off or motion is reduced. Keep the prompt screen scenery still. |
 | `[data-mode]` | On .chat: working or busy while the agent works and Stop shows; any other value while it does not, such as idle or question when it waits for you |
 | `[data-tint]` | On a project-home sticky note: its paper tint (yellow, green, cyan, orange or purple) |
 | `[data-evals]` | On #new-view while the composer builds an eval: the Evals candidates take the board's place |

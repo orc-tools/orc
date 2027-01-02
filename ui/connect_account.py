@@ -41,7 +41,8 @@ PUBLIC_PLUGINS = frozenset((
 SESSION = "orc.connect.session"
 HOST_KEY = "orc.connect.host."
 ENDED = "orc.connect.ended."
-LOCKED = "Unlock the OS credential store and restart Orc to use Connect."
+LOCKED = ("Orc can’t access your login Keychain. Unlock it in Keychain Access, then retry."
+          if sys.platform == "darwin" else f"Orc can’t access the {keychain_secrets.STORE}. Check access and retry.")
 ACTIONS = {"rules", "approve", "decline", "retry", "withdraw", "revoke", "suspend", "resume", "read",
            "lookup", "allow", "remove"}
 
@@ -98,7 +99,7 @@ class Sync(cloud_account.Cloud):
 
     def sync(self):
         record = super().sync()
-        if record is not None:
+        if record is not None and record.get("ok"):
             self.owner.instructions.sync()
             self.owner.plugin_files.start_sync()
         return record
@@ -107,9 +108,11 @@ class Sync(cloud_account.Cloud):
         if not self.account():
             raise cloud_account.CloudError("Settings sync is off.")
         try:
-            enc_key = self.owner.encryption_key()
+            enc_key = self.owner.encryption_key(strict=True)
             send_payload = payload
-            if method == "PUT" and path == "/v1/settings" and isinstance(payload, dict) and enc_key is not None:
+            if method == "PUT" and path == "/v1/settings":
+                if enc_key is None:
+                    raise cloud_account.CloudError("Unlock settings sync before sharing settings.")
                 body = payload.get("body")
                 if isinstance(body, dict) and not orc_crypto.is_envelope(body):
                     send_payload = {**payload, "body": orc_crypto.encrypt_json(body, enc_key, "connect:settings")}
@@ -140,8 +143,8 @@ class Sync(cloud_account.Cloud):
                 else:
                     self.remote_was_plaintext = isinstance(body, dict)
                     self.owner.clear_key_mismatch()
-                    if enc_key is None:
-                        self.owner.ensure_default_encryption_key()
+                    if enc_key is None and self.owner.ensure_default_encryption_key() is None:
+                        raise cloud_account.CloudError(LOCKED)
                 if isinstance(body, dict) and "pluginSettings" in body:
                     connect_plugins.validate(body["pluginSettings"])
             if method == "PUT" and path == "/v1/settings" and enc_key is not None:
@@ -226,7 +229,12 @@ class Account:
         self.sync = Sync(self, update, applied)
         self.instructions = connect_instructions.InstructionSync(self, home or self.root.parent, instructions_changed)
         self.plugin_files = connect_files.PluginFileSync(self)
+        self._restore()
+
+    def _restore(self):
+        """At startup or after an unlock, check the same machine and session binding."""
         self.locked = False
+        self.error = None
         if self.file.is_file():
             try:
                 saved = json.loads(self.file.read_text())
@@ -236,7 +244,7 @@ class Account:
                     if paused.get("installation") != connect_health.installation(self.machine()):
                         saved.pop("pausedHost")
                 elif saved.get("machine") == self.machine() and saved.get("userId"):
-                    token = keys.read(SESSION)
+                    token = self.keys.read(SESSION)
                     if token and saved.get("binding") == hashlib.sha256(token.encode()).hexdigest():
                         self.state, self.token = saved, token
                         if not saved.get("confirmed"):
@@ -360,34 +368,50 @@ class Account:
         return [{"name": str(row.get("name") or ""), "cert": row["cert"]}
                 for row in rows if isinstance(row, dict) and isinstance(row.get("cert"), str)]
 
-    def encryption_key(self):
+    def encryption_key(self, *, strict=False):
         try:
             return orc_crypto.read_key(keychain=self.keys)
-        except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError):
-            return None
+        except orc_crypto.CryptoError as exc:
+            if strict:
+                raise Error(str(exc)) from exc
+        except (keychain_secrets.SecretError, OSError):
+            if strict:
+                raise Error(LOCKED, 503) from None
+        return None
 
     def note_key_mismatch(self, expected_kid):
-        with self.lock:
+        with self.sync.account_lock:
             self.key_mismatch = expected_kid
 
     def clear_key_mismatch(self):
-        with self.lock:
+        with self.sync.account_lock:
             self.key_mismatch = None
+
+    def _key_peers(self):
+        # A hosted computer ID is not a pinned link ID. Only the latter can serve /data-key.
+        if not self.peer_link:
+            return []
+        try:
+            return [{"id": p["id"], "name": p["name"]} for p in self.peer_link.status()["peers"] if p.get("online")]
+        except (OSError, ValueError):
+            return []
+
+    def _import_key(self, text, expected_kid):
+        try:
+            key = orc_crypto.parse_recovery_key(text)
+            if expected_kid and orc_crypto.key_id(key) != expected_kid:
+                raise Error("That key doesn’t match your synced settings. Try another linked computer or recovery key.")
+            return orc_crypto.save_key(key, keychain=self.keys)
+        except orc_crypto.CryptoError as exc:
+            raise Error(str(exc), 400) from exc
+        except (keychain_secrets.SecretError, OSError):
+            raise Error(LOCKED, 503) from None
 
     def try_copy_peer_key(self, *, expected_kid=None):
         """If a linked computer already holds a matching encryption key, copy it over mTLS."""
-        link = self.peer_link
-        if not link:
-            return None
-        try:
-            peers = link.status().get("peers") or []
-        except Exception:
-            return None
-        for peer in peers:
-            if not peer.get("online"):
-                continue
+        for peer in self._key_peers():
             try:
-                reply = link.fetch_data_key(peer["id"])
+                reply = self.peer_link.fetch_data_key(peer["id"])
             except Exception:
                 continue
             if not isinstance(reply, dict) or not reply.get("configured"):
@@ -395,8 +419,8 @@ class Account:
             if expected_kid and reply.get("keyId") != expected_kid:
                 continue
             try:
-                key = orc_crypto.import_key(reply["recoveryKey"], keychain=self.keys)
-            except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError):
+                key = self._import_key(reply.get("recoveryKey"), expected_kid)
+            except Error:
                 continue
             self.clear_key_mismatch()
             with contextlib.suppress(Exception):
@@ -408,7 +432,7 @@ class Account:
         """Auto-enable encryption for signed-in Connect sync, adopting a linked peer's key first."""
         if self.locked:
             return None
-        existing = self.encryption_key()
+        existing = self.encryption_key(strict=True)
         if existing is not None:
             return existing
         copied = self.try_copy_peer_key()
@@ -427,12 +451,16 @@ class Account:
         return key
 
     def encryption_status(self):
-        key = self.encryption_key()
+        try:
+            key = self.encryption_key(strict=True)
+        except Error as exc:
+            return {"configured": False, "error": str(exc), "credentialsLocked": str(exc) == LOCKED}
         return {
             "configured": key is not None,
             "keyId": orc_crypto.key_id(key) if key is not None else None,
             "keyMismatch": self.key_mismatch,
             "backedUp": bool(self.state.get("encryptionBackedUp")),
+            "peers": self._key_peers() if self.sync.account() and (key is None or self.key_mismatch) else [],
         }
 
     def heard(self, *_):
@@ -444,12 +472,14 @@ class Account:
         s = self.state
         return {
             "signedIn": bool(self.token), "login": s.get("login"), "owner": bool(s.get("owner")),
+            "credentialsLocked": self.locked or self.error == LOCKED,
+            "keychain": sys.platform == "darwin",
             "resumeAfterSignIn": bool(s.get("pausedHost")),
             "userId": s.get("userId"), "hostName": cloud_account.machine_name(),
             # Signed out, this is what the next sign-in will do.
             "sync": bool(s.get("sync", not self.token)), "remote": bool(s.get("remote")),
             "instructionSync": self.instructions.status(),
-            "encryption": self.encryption_status(),
+            "encryption": self.encryption_status() if self.token else {},
             "pluginFiles": self.plugin_files.status(),
             "features": {k: self.host.wants(k) for k in FEATURES},
             "online": self.host.online() and self.host.ready, "phoneUrl": self.host.phone_url() if self.host.ready else None,
@@ -516,6 +546,7 @@ class Account:
                 self.listener.stop()
                 self.listener = None
             self.token = self.pending = self.error = None
+            self.key_mismatch = None
             self.alerts = []
             if self.offers:
                 self.offers.clear()
@@ -798,6 +829,14 @@ class Account:
             self.wake.set()
 
     def action(self, action, data):
+        if action == "retry-credentials" and sys.platform == "darwin":
+            # Only an explicit, host-local action can open the macOS password dialog.
+            # Never read a password into Orc, or hold the account lock while the user answers.
+            try:
+                subprocess.run(["/usr/bin/security", "unlock-keychain", "-u"], check=True, timeout=90,
+                               stdin=subprocess.DEVNULL, capture_output=True)
+            except (OSError, subprocess.SubprocessError):
+                raise Error(LOCKED, 503) from None
         if self.token and (action == "sign-out" or (action == "remote" and data.get("enabled") is False)):
             if action == "remote" and data.get("confirm") is not True:
                 self.health.refresh()
@@ -808,10 +847,30 @@ class Account:
                 self.changed()
                 return self.status()
         with self.lock:
+            if action == "retry-credentials":
+                restore_host = self.locked or self.error == LOCKED
+                if self.locked:
+                    self._restore()
+                    if self.locked:
+                        raise Error(LOCKED, 503)
+                if restore_host and self.token and self.state.get("remote"):
+                    try:
+                        if self.host.online():
+                            self._host_key(self.state["registration"])
+                        else:
+                            self._connect(self.epoch, manual=True)
+                    except Error as exc:
+                        self.error = str(exc)
+                        raise
+                if self.error == LOCKED:
+                    self.error = None
+                if self.token:
+                    self.wake.set()
+                    self.changed()
+                    self.sync.start_pull()
+                return self.status()
             if action == "sign-in":
                 return self.begin()
-            if action == "github":
-                return {"authorizeUrl": ORIGIN + "/v1/github/start"}
             if action == "request":
                 if data:
                     raise Error("Request access in your browser at " + ORIGIN + "/request-access.", 400)
@@ -821,17 +880,16 @@ class Account:
             elif action == "encryption-create":
                 if self.locked:
                     raise Error(LOCKED)
-                existing = self.encryption_key()
-                if existing is None:
-                    copied = self.try_copy_peer_key()
-                    key = copied if copied is not None else orc_crypto.ensure_key(keychain=self.keys)[0]
-                else:
-                    key = existing
-                self._key_auto_created = False
-                self.state["encryptionBackedUp"] = True
-                with contextlib.suppress(Error, OSError):
-                    self.save()
-                self.clear_key_mismatch()
+                with self.sync.account_lock:
+                    if self.key_mismatch:
+                        raise Error("Recover the key for your synced settings first.")
+                    key = self.ensure_default_encryption_key()
+                    if key is None:
+                        raise Error(LOCKED, 503)
+                    self._key_auto_created = False
+                    self.state["encryptionBackedUp"] = True
+                    with contextlib.suppress(Error, OSError):
+                        self.save()
                 with contextlib.suppress(Exception):
                     self.on_encryption_key_changed()
                 if self.sync.account():
@@ -841,51 +899,36 @@ class Account:
             elif action == "encryption-reveal":
                 if self.locked:
                     raise Error(LOCKED)
-                key = self.encryption_key()
+                key = self.encryption_key(strict=True)
                 if key is None:
                     raise Error("Create or import an encryption key first.", 404)
                 self.state["encryptionBackedUp"] = True
                 with contextlib.suppress(Error, OSError):
                     self.save()
                 return {**self.status(), "keyId": orc_crypto.key_id(key), "recoveryKey": orc_crypto.format_recovery_key(key)}
-            elif action == "encryption-import":
+            elif action in ("encryption-import", "encryption-copy-peer"):
                 if self.locked:
                     raise Error(LOCKED)
-                try:
-                    key = orc_crypto.import_key(data.get("recoveryKey"), keychain=self.keys)
-                except orc_crypto.CryptoError as exc:
-                    raise Error(str(exc), 400) from exc
-                except (keychain_secrets.SecretError, OSError) as exc:
-                    raise Error(LOCKED, 503) from exc
-                self._key_auto_created = False
-                self.state["encryptionBackedUp"] = True
-                with contextlib.suppress(Error, OSError):
-                    self.save()
-                self.clear_key_mismatch()
-                with contextlib.suppress(Exception):
-                    self.on_encryption_key_changed()
-                if self.sync.account():
-                    self.sync.start_pull()
-                    self.plugin_files.start_sync()
-                return {**self.status(), "keyId": orc_crypto.key_id(key)}
-            elif action == "encryption-copy-peer":
-                if self.locked:
-                    raise Error(LOCKED)
-                peer_id = data.get("peerId")
-                if not self.peer_link:
-                    raise Error("Computer linking is unavailable.", 503)
-                try:
-                    reply = self.peer_link.fetch_data_key(peer_id)
-                except Exception as exc:
-                    raise Error(str(exc) or "Could not reach that computer.", 503) from exc
-                if not isinstance(reply, dict) or not reply.get("configured") or not reply.get("recoveryKey"):
-                    raise Error("That computer does not have an encryption key yet.", 404)
-                try:
-                    key = orc_crypto.import_key(reply["recoveryKey"], keychain=self.keys)
-                except (orc_crypto.CryptoError, keychain_secrets.SecretError, OSError) as exc:
-                    raise Error(str(exc), 400) from exc
-                self._key_auto_created = False
-                self.clear_key_mismatch()
+                text = data.get("recoveryKey")
+                if action == "encryption-copy-peer":
+                    peer_id = data.get("peerId")
+                    if not any(peer["id"] == peer_id for peer in self._key_peers()):
+                        raise Error("That linked computer is offline. Wake it and try again.", 503)
+                    try:
+                        reply = self.peer_link.fetch_data_key(peer_id)
+                    except Exception as exc:
+                        raise Error("Could not reach that computer. Check that both computers are on the same network.", 503) from exc
+                    if not isinstance(reply, dict) or not reply.get("configured") or not reply.get("recoveryKey"):
+                        raise Error("That computer does not have an encryption key yet.", 404)
+                    text = reply["recoveryKey"]
+                with self.sync.account_lock:
+                    key = self._import_key(text, self.key_mismatch)
+                    self._key_auto_created = False
+                    self.clear_key_mismatch()
+                    if action == "encryption-import":
+                        self.state["encryptionBackedUp"] = True
+                        with contextlib.suppress(Error, OSError):
+                            self.save()
                 with contextlib.suppress(Exception):
                     self.on_encryption_key_changed()
                 if self.sync.account():
@@ -906,9 +949,11 @@ class Account:
                 self.wake.set()
                 return result
             elif action == "computer-code":
+                # The issuer's session alone can withdraw its code, even with the host key locked.
+                cancel = data.get("cancel") is True
                 registration = self.state.get("registration")
-                key = self._host_key(registration) if registration else None
-                return self.api("/v1/computer-code", {"key": key, "cancel": data.get("cancel") is True})
+                key = self._host_key(registration) if registration and not cancel else None
+                return self.api("/v1/computer-code", {"key": key, "cancel": cancel})
             elif action == "remove-computer":
                 self.bound("remove-computer", id=data.get("id"))
                 self.renew()
@@ -1219,6 +1264,8 @@ class Account:
             return handler._respond(200, json.dumps(answer).encode(),
                                     "application/json", {"Cache-Control": "no-store"})
         except (ValueError, OSError) as exc:
-            if callback:
+            # A host-key read can fail before the previous lease runs out. Let every
+            # window offer recovery immediately, until a retry or renewal succeeds.
+            if callback or (str(exc) == LOCKED and action in ("computer-code", "remote")):
                 self.error = str(exc)
             return handler.json_error(getattr(exc, "status", 409), str(exc), False, code=getattr(exc, "code", None))

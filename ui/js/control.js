@@ -27,7 +27,7 @@ function waterfallSectionHtml(run) {
   <fieldset class="settings-fieldset control-section wf" data-waterfall-run="${esc(run.id)}">
     <legend class="settings-label"><h4 id="control-waterfall-title" tabindex="-1">Waterfall</h4></legend>
     <p class="wf-totals" data-wf-totals></p>
-    <p class="control-status-line" data-wf-status role="status"><span class="status-spinner" aria-hidden="true"></span>Reading the run’s steps…</p>
+    <p class="control-status-line" data-wf-status role="status"><span class="is-waiting late-wait">Reading the run’s steps…</span></p>
     <div data-wf-body aria-busy="true"></div>
     ${settingsFoldHtml(`control-crew:${run.id}`, 'Who did the work', '', '<div data-wf-crew-body></div>', { attrs: ' data-wf-crew-fold heading-level="5" hidden' })}
   </fieldset>

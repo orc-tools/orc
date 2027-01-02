@@ -740,7 +740,9 @@ release_install_lock() {
   INSTALL_LOCK_OWNED=false
 }
 
+stage=""
 on_exit() {
+  [ -z "$stage" ] || rm -rf "$stage"
   release_install_lock
   [ -z "$PYTHON_DOWNLOAD" ] || rm -rf "$PYTHON_DOWNLOAD"
 }
@@ -1809,6 +1811,9 @@ prepare_runtime_release() {
       echo "ERROR: existing runtime release is incomplete: $release" >&2
       return 1
     }
+    if [ -f "$release/ui/index.html" ] || [ -f "$release/ui/build.mjs" ]; then
+      python3 -B "$release/ui/runtime_updates.py" prepare-ui --repo "$REPO_DIR" --artifact
+    fi
     RUNTIME_RELEASE="$release"
     return 0
   fi
@@ -1830,6 +1835,16 @@ prepare_runtime_release() {
   bash -n "$stage/bin/orc-ui"
   python3 -m py_compile "$stage/ui/serve.py"
   rm -rf "$stage/ui/__pycache__"
+
+  # Automatic updates call this installer too. Build the archived commit,
+  # never a dirty checkout or the UI in the still-running release.
+  if [ -f "$stage/ui/index.html" ] || [ -f "$stage/ui/build.mjs" ]; then
+    if [ "$source_kind" = git ] && [ ! -f "$stage/distribution.json" ]; then
+      python3 -B "$stage/ui/runtime_updates.py" prepare-ui --repo "$REPO_DIR"
+    else
+      python3 -B "$stage/ui/runtime_updates.py" prepare-ui --repo "$REPO_DIR" --artifact
+    fi
+  fi
 
   if [ "$(uname)" = Darwin ]; then
     app_key="$(app_cache_key "$stage")"

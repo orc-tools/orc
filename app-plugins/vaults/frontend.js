@@ -16,7 +16,7 @@ import { request, vaultUrl } from './page.js';
 import { openRoom } from './room.js';
 import { openScreen } from './screen.js';
 import { confirmDelete, openLook } from './settings.js';
-import { setPinned, vaultStatus } from './things.js';
+import { setPinned, switchVaultPlugin, vaultStatus } from './things.js';
 
 const SIDEBAR_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="15" rx="2"/><circle cx="12" cy="11.5" r="3.5"/><path d="M12 8v1.2M12 13.8V15M8.5 11.5h1.2M14.3 11.5h1.2M7 19v1.5M17 19v1.5"/></svg>';
 const STYLES = ['work.css', 'library.css', 'vaults.css', 'screen.css', 'board.css'];
@@ -117,13 +117,19 @@ export async function activate({ signal, base, commands, view: registerView }) {
   let active = false, route = { slug: '', tab: 'overview' }, screenShows = '', fresh = null;
   const find = slug => data?.vaults.find(vault => vault.slug === slug);
 
-  async function read() {
+  async function read(pressed = false) {
     const turn = ++reading;
     readAt = Date.now();
+    if (pressed) {
+      problem = '';
+      draw();
+    }
     const { ok, data: next } = await request('/api/vaults');
+    // Try again shows that it tried, however fast it fails.
+    if (pressed && !ok) await new Promise(resolve => setTimeout(resolve, Math.max(0, readAt + 500 - Date.now())));
     if (turn !== reading || signal.aborted) return;
     if (ok && Array.isArray(next.vaults)) [data, problem] = [next, ''];
-    else problem = next.error || 'Could not load your vaults. Try again.';
+    else problem = next.error || 'Could not load your vaults.';
     draw();
     clearTimeout(again);
     if (data?.vaults.some(vault => vault.building)) again = setTimeout(read, BUILDING_MS);
@@ -159,7 +165,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
 
   const does = {
     new: () => { location.hash = vaultHref(NEW); },
-    retry: () => read(),
+    retry: () => read(true),
     async pin(thing) {
       const on = !thing.pinned;
       await setPinned(thing, on, (id, body) => ask(`${id}/choose`, body));
@@ -181,6 +187,12 @@ export async function activate({ signal, base, commands, view: registerView }) {
       await read();
     },
     settings: ({ slug }) => { location.hash = vaultHref(slug, 'settings'); },
+    async remove({ name, plugin: { id } }) {
+      await switchVaultPlugin(id, false);
+      toast(`Removed ${name} from Vaults`, { tone: 'success', description: 'What you saved stays on this computer. Bring it back from New vault’s templates.',
+        actions: [{ label: 'Undo', onClick: () => act('restore', id) }] });
+    },
+    restore: id => switchVaultPlugin(id, true),
     delete: ({ slug, name }) => confirmDelete(name, async () => {
       await send(`${vaultUrl(slug)}/delete`, { confirm: true });
       data = { ...data, vaults: data.vaults.filter(vault => vault.slug !== slug) };
@@ -192,7 +204,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
   // A row of the page or the menu, which may be a plugin's.
   const actOn = (name, thing) => {
     if (thing?.kind === 'plugin' && name === 'settings') location.hash = `settings/plugin/${encodeURIComponent(thing.plugin.id)}`;
-    else act(name, name === 'pin' ? thing : thing?.vault);
+    else act(name, name === 'pin' || name === 'remove' ? thing : thing?.vault);
   };
 
   // ---- Where the user is ----
@@ -261,7 +273,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
           : '<p class="pj-empty is-waiting" role="status">Loading…</p>';
       if (!data && problem) {
         missing.querySelector('span').textContent = problem;
-        missing.querySelector('button').onclick = read;
+        missing.querySelector('button').onclick = () => read(true);
       }
       section.append(missing);
     }
@@ -304,6 +316,7 @@ export async function activate({ signal, base, commands, view: registerView }) {
   const redraw = () => {
     nav.draw();
     library.refresh();
+    create.refresh();
   };
   for (const event of ['orc-plugins-changed', PLUGIN_FOLDERS_CHANGED, NAV_PREFS_CHANGED]) window.addEventListener(event, redraw, { signal });
   const modeWatch = new MutationObserver(() => library.refresh());

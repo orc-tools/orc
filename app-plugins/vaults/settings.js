@@ -3,6 +3,7 @@
 import { announce, esc } from '/js/core.js';
 import { projectMonogram } from '/js/filters.js';
 import { glyphOf, glyphs, tileHtml, vaultIcon } from './icons.js';
+import { vaultPictureHue } from './vault-helpers.js';
 
 const LOGO_SIDE = 160;
 
@@ -15,15 +16,15 @@ function loadImage(src) {
   });
 }
 
-// Any picture as the square PNG a logo is kept as.
-async function logoFrom(src) {
+/** Any picture as what a vault wears: the square PNG a logo is kept as, and the hue its folder takes from it. */
+export async function logoFrom(src) {
   const picture = await loadImage(src).catch(() => { throw new Error('That file is not a picture Orc can read.'); });
   const pen = document.createElement('canvas').getContext('2d');
   pen.canvas.width = pen.canvas.height = LOGO_SIDE;
   const [width, height] = [picture.naturalWidth || LOGO_SIDE, picture.naturalHeight || LOGO_SIDE];
   const scale = LOGO_SIDE / Math.max(width, height);
   pen.drawImage(picture, (LOGO_SIDE - width * scale) / 2, (LOGO_SIDE - height * scale) / 2, width * scale, height * scale);
-  return pen.canvas.toDataURL('image/png');
+  return { logo: pen.canvas.toDataURL('image/png'), hue: vaultPictureHue(pen.getImageData(0, 0, LOGO_SIDE, LOGO_SIDE).data) };
 }
 
 /**
@@ -71,7 +72,7 @@ export function openLook({ find, choose, rename }) {
     const [file] = target.files || [];
     if (!file) return;
     const src = URL.createObjectURL(file);
-    await save(async () => choose({ logo: await logoFrom(src) }));
+    await save(async () => choose(await logoFrom(src)));
     URL.revokeObjectURL(src);
     target.value = '';
   });

@@ -136,7 +136,7 @@ async function loadDetail(slug) {
   const result = await request(vaultUrl(slug));
   if (generation !== detailRequest || slug !== detailSlug) return;
   if (!result.ok || !result.data.vault) {
-    detailError = result.data.error || (result.status === 404 ? 'That vault does not exist.' : 'Could not load this vault. Try again.');
+    detailError = result.data.error || (result.status === 404 ? 'That vault does not exist.' : 'Could not load this vault.');
     if (result.status === 404) detail = null;
   } else {
     detailError = '';
@@ -902,9 +902,9 @@ async function composeFromPage(asked, source, pressed) {
   });
   setTimeout(() => { composing = false; }, 1000);
   if (blocked && active) {
-    askedLink = { href: new URL(blocked, location.origin).href, label: 'New conversation', own: true };
+    askedLink = { href: new URL(blocked, location.origin).href, label: 'New run', own: true };
     render();
-    announce('Your browser stopped the new window. Press Open to go to New conversation.');
+    announce('Your browser stopped the new window. Press Open to go to New run.');
   }
   reply(error);
 }
@@ -1351,6 +1351,8 @@ export function openPage({ signal, ...given }) {
       loadDetail(slug);
     },
     hide,
+    waitingHtml,
+    retry: () => loadDetail(detailSlug),
     /** The chat now lies over the last `pixels` of the page. */
     cover(pixels) {
       if (coveredBy === pixels) return;

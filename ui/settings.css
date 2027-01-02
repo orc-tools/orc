@@ -128,19 +128,16 @@
   .cp-readout:not(:first-child) { display: none; }
   .cp-readout { padding-right: 4px; }
   .settings-head { padding: 10px 10px 11px 14px; }
-  .settings-head:has(.cp-readouts .settings-update:not([hidden])) .cp-readouts {
-    order: 1; flex-basis: 100%;
-  }
 }
 #settings-body { flex: 1 0 auto; display: flex; flex-direction: column; gap: 16px; }
 /* A tab whose panel is a screen of its own (Skills) sits after the form, so
    the form steps aside: its tab row and status bar join the view's column,
-   and the status bar stays at the foot, after the panel. */
-#settings-view:has(> .settings-tab-view:not([hidden])) { row-gap: 16px; }
+   and the status bar stays at the foot, after the panel. The panel brings its
+   own space: a gap on the column would push the tab row down too. */
 #settings-view:has(> .settings-tab-view:not([hidden])) > #settings-body { display: contents; }
 #settings-view:has(> .settings-tab-view:not([hidden])) > #settings-body > * { flex-shrink: 0; }
 #settings-view:has(> .settings-tab-view:not([hidden])) #settings-actions { order: 1; }
-.settings-tab-view { flex: 1 0 auto; padding-bottom: 24px; }
+.settings-tab-view { flex: 1 0 auto; margin-block: 16px; padding-bottom: 24px; }
 /* A page with no status bar keeps the room the view's own padding gave it. */
 #settings-body:not(:has(> #settings-actions)) { padding-bottom: 40px; }
 #settings-body:has(> #settings-actions[hidden]) { padding-bottom: 24px; }
@@ -950,41 +947,6 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 .cp-version-row:not(:has(> :not([hidden]))), [data-version-readout]:not(:has(.cp-version-row > :not([hidden]))) {
   display: none;
 }
-.settings-update {
-  position: relative; display: inline-flex; align-items: center; gap: 6px;
-  padding: 1px 9px 1px 8px; border-radius: 999px; cursor: var(--orc-cursor-pointer, pointer);
-  font: 600 12px/20px var(--orc-font-sans); color: var(--green-text);
-  background: color-mix(in srgb, var(--green) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--green) 40%, transparent);
-}
-.settings-update[hidden] { display: none; }
-.settings-update:hover { border-color: var(--green); }
-.settings-update:focus-visible { outline: var(--orc-focus-ring); outline-offset: var(--orc-focus-offset); }
-.settings-update::before {
-  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green);
-}
-.settings-update::after { content: ""; position: absolute; inset: -4px; }
-
-#release-update-dialog {
-  --orc-dialog-max-width: 520px;
-  --orc-dialog-body-padding: 18px 18px 20px;
-  --dialog-bg: var(--bg);
-}
-#release-update-dialog::part(header) { padding: 10px 18px; }
-#release-update-dialog::part(heading) { font-size: 16px; }
-#release-update-dialog::part(footer) { flex-wrap: wrap; padding: 14px 18px; }
-#release-update-dialog p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--heading); }
-#release-update-dialog p + p:not([hidden]) { margin-top: 10px; }
-#release-update-dialog code { font-size: 12.5px; font-weight: 600; }
-#release-update-dialog .release-update-hint { margin-top: 14px; font-size: 13px; color: var(--muted-strong); }
-#release-update-dialog .release-update-auto { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
-#release-update-dialog .release-update-auto[hidden] { display: none; }
-#release-update-dialog .release-update-auto orc-checkbox { font-size: 14px; font-weight: 600; color: var(--heading); }
-#release-update-dialog .release-update-auto-hint { margin-top: 4px; padding-left: 24px; font-size: 13px; color: var(--muted-strong); }
-#release-update-dialog .release-update-error { color: var(--red-text); overflow-wrap: anywhere; }
-#release-update-dialog .release-update-error:empty { display: none; }
-#release-update-dialog orc-button::part(button) { font-size: 13px; padding: 8px 12px; }
-
 .settings-breadcrumb a { position: relative; }
 .settings-breadcrumb a::after { content: ''; position: absolute; inset: -4px; }
 .settings-breadcrumb { margin: 0; min-width: 0; }
@@ -1653,7 +1615,7 @@ orc-settings-rail.cp-rail { overflow: hidden; }
 }
 #settings-retry-save { flex: none; white-space: nowrap; }
 #settings-status:empty::after { content: "All changes saved"; content: "All changes saved" / ""; }
-#link-card { border-bottom: var(--row-rule); }
+#link-card { border-top: var(--row-rule); }
 #wifi-phone { padding-top: 16px; }
 #wifi-phone .lan-actions { margin-top: 6px; }
 #wifi-phone .connect-add-phone { align-items: center; }
@@ -3216,7 +3178,7 @@ td.integration-num small { font: inherit; }
 /* Tablets keep the rail and the desktop readouts, even with Runs open. */
 @media (min-width: 701px) and (min-height: 501px) and (pointer: coarse) {
   /* Keep the chips small. Centre a 44px hit area on each, clear of Search. */
-  #settings-head :is(.settings-version[href], .settings-update, .cp-skin)::after { inset: calc(50% - 22px) -2px; }
+  #settings-head :is(.settings-version[href], .cp-skin)::after { inset: calc(50% - 22px) -2px; }
   #settings-head #theme-btn::part(button), #settings-search-clear { width: 44px; height: 44px; }
   @container settings (max-width: 480px) {
     /* Keep both readouts beside Search on the line below the title. */
@@ -3312,11 +3274,11 @@ td.integration-num small { font: inherit; }
   #settings-head .settings-head-actions { gap: 0; margin-left: 0; }
   #settings-head :is(.settings-search-trigger, #theme-btn) { width: 44px; min-height: 44px; padding: 0; justify-content: center; }
   #settings-head #theme-btn::part(button) { width: 44px; height: 44px; }
-  #settings-head .settings-search-trigger { border-color: transparent; color: var(--accent-text); }
+  #settings-head .settings-search-trigger { border-color: transparent; background: none; box-shadow: none; color: var(--accent-text); }
   @media (pointer: coarse) {
     /* Keep both edges of Search clear of the version badge and theme button. */
     #settings-head.settings-head-project .settings-head-actions { gap: 2px; }
-    #settings-head .settings-head-actions :is(.settings-version[href], .settings-update)::after { inset: calc(50% - 22px) 0; }
+    #settings-head .settings-head-actions .settings-version[href]::after { inset: calc(50% - 22px) 0; }
     /* Use the Ship row's bottom padding in landscape. In the stacked layout
        take 4px from each side of the row so the actions can still wrap. */
     .proj-ship-help { margin-block: 0 -12px; }
@@ -3511,6 +3473,11 @@ td.integration-num small { font: inherit; }
 .connect-words { display: grid; justify-items: start; gap: 6px; min-width: 0; }
 .connect-words h3 { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--heading); text-wrap: balance; }
 .connect-words > .settings-btn-inline { display: inline-flex; align-items: center; margin-top: 10px; }
+.connect-words > .connect-row-actions { margin-top: 8px; align-items: center; justify-content: start; }
+.connect-words .settings-hint { max-width: 62ch; }
+.connect-code label { width: min(100%, 22em); font-weight: 500; }
+.connect-code [data-computer-code] { font: 500 18px/1.4 var(--orc-font-mono); letter-spacing: .06em; }
+.connect-code .connect-number { font-size: 22px; letter-spacing: .03em; user-select: all; }
 .connect-intro > details { align-self: start; margin-top: 8px; }
 .connect-intro > .connect-picture { grid-area: 1 / 2; }
 /* The invitation sits under the button. Opened, it takes the card's width. */
@@ -3546,6 +3513,7 @@ td.integration-num small { font: inherit; }
 /* Any narrower and the lines between the devices have no room. */
 @container connect (max-width: 640px) {
   .connect-intro { grid-template-columns: minmax(0, 1fr); }
+  .connect-code { margin-top: 14px; }
   .connect-intro > .connect-picture, .connect-intro:has(> details:not([open])) > .connect-picture { grid-area: auto; width: 100%; max-width: 384px; margin: 18px auto 0; }
   .connect-picture { grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr); }
   .connect-device[data-kind="other"] { grid-template-columns: minmax(8px, 1fr) minmax(0, 92px); }
@@ -3605,6 +3573,7 @@ td.integration-num small { font: inherit; }
 /* Settings' Linked laptops: one card per laptop, then a separate section
    for linking another one. */
 #link-card .settings-hint, #link-card .settings-note { margin: 0; }
+#link-card orc-switch.settings-check + .settings-hint { margin: -11px 64px 13px 0; }
 #link-run-list[hidden] { display: none; }
 .link-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .link-name > div { min-width: 0; flex: 1 1 150px; display: grid; gap: 4px; }

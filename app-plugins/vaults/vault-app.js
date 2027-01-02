@@ -77,7 +77,7 @@ function unreachable(result) {
   if (result.status === 401) return 'This phone is signed out of Orc. Reload to sign in again.';
   if (result.status === 404) return result.data.error || 'This vault is not on that computer any more.';
   if (!result.status) return 'Orc cannot be reached. Its computer has to be awake, online and connected to Orc Connect.';
-  return result.data.error || 'Orc could not load this vault. Try again.';
+  return result.data.error || 'Orc could not load this vault.';
 }
 
 async function load() {
@@ -424,7 +424,7 @@ async function composeFromPage(asked, source, pressed) {
   });
   setTimeout(() => { composing = false; }, 1000);
   if (blocked) {
-    askedLink = { href: new URL(blocked, location.origin).href, label: 'New conversation', own: true };
+    askedLink = { href: new URL(blocked, location.origin).href, label: 'New run', own: true };
     render();
   }
   reply(error);

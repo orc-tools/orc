@@ -8,7 +8,7 @@
 // Two toggles in Home screen settings share this one board: Sticky notes shows
 // plain notes and the handout, Reminders shows notes with a due time (`remindAt`)
 // and New reminder. Either can be on without the other.
-import { announce, esc, runs, toast } from './core.js';
+import { announce, esc, runs, showToast, toast } from './core.js';
 import { homePref, onHomePrefsChange, setHomePref } from './home-prefs.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { bindHoverCard, hideHoverCard } from './hover-card.js';
@@ -1920,9 +1920,15 @@ function deleteNote(id, { step = '', undone = false } = {}) {
   return true;
 }
 
-function undoDelete(id) {
+// Whether a deleted note can still come back: not once the server was told.
+function canUndoDelete(id) {
   const pending = pendingDeletes.get(id);
-  if (!pending) return false;
+  return Boolean(pending) && !pending.committing;
+}
+
+function undoDelete(id) {
+  if (!canUndoDelete(id)) return false;
+  const pending = pendingDeletes.get(id);
   clearTimeout(pending.timer);
   pending.toast.dismiss();
   pendingDeletes.delete(id);
@@ -1948,6 +1954,7 @@ async function commitDelete(id, options = {}) {
     pendingDeletes.delete(id);
     return;
   }
+  pending.committing = true;
   try {
     if (isReminder(pending.note)) await postJson(`/api/tickets/${encodeURIComponent(id)}`, { status: 'done' }, options);
     else await postJson(`/api/tickets/${encodeURIComponent(id)}/delete`, {}, options);
@@ -1958,7 +1965,7 @@ async function commitDelete(id, options = {}) {
   } catch (error) {
     pendingDeletes.delete(id);
     returnNoteElement(id);
-    announce(`${pending.label} could not be ${isReminder(pending.note) ? 'marked done' : 'deleted'}: ${error.message}.`);
+    showToast(`${pending.label} could not be ${isReminder(pending.note) ? 'marked done' : 'deleted'}: ${error.message}.`);
   }
 }
 
@@ -1978,7 +1985,7 @@ function rememberNote(kind, draftId, { from, to } = {}) {
   const key = `note:${++noteSteps}`;
   const id = () => savedAs.get(draftId) || draftId;
   const listed = () => Boolean(noteOf(id()));
-  const deleted = () => pendingDeletes.has(id());
+  const deleted = () => canUndoDelete(id());
   const onBoard = holds => () => holds() && !gesture && Boolean(board?.getClientRects().length);
   const steps = {
     add: { stands: listed, undo: () => deleteNote(id(), { step: key, undone: true }),

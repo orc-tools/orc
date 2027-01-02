@@ -174,6 +174,7 @@ function connectedState(status) {
   } else if (status.missing.length) {
     parts.push(row('Some deploys will fail', 'Cloudflare left out part of what Orc asked for. Connect again and allow every permission.', again));
   }
+  if (status.notice) parts.push(row('Cloudflare sign-in didn’t finish', esc(status.notice), '', true));
   if (status.error) parts.push(row('Couldn’t read your sites', esc(status.error), button('refresh', 'Try again'), true));
   if (!status.account) {
     if (status.accounts.length > 1) {
@@ -341,8 +342,8 @@ export function mountCloudflare(card, signal) {
       const connected = landed(next);
       if (!connected && !next.notice) return false;
       waiting = false;
-      // Signed out, the card itself shows the notice.
-      say(connected ? 'Cloudflare is connected.' : next.signedIn ? next.notice : '', !connected);
+      // Both signed-in and signed-out cards render status.notice directly.
+      say(connected && !next.notice ? 'Cloudflare is connected.' : '', false);
       paint();
       return true;
     }, () => !signal.aborted && waiting && mine === wait);

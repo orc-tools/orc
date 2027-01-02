@@ -26,7 +26,11 @@ export const pinHtml = thing => (thing.pinned === null ? '' : `<button type="but
 
 function menuHtml(thing) {
   const act = name => `data-thing-act="${name}"`;
-  if (thing.kind === 'plugin') return moreMenu(`Actions for ${thing.name}`, [[act('settings'), 'Plugin settings', 'settings']]);
+  if (thing.kind === 'plugin') {
+    const rows = [...(thing.settings ? [[act('settings'), 'Plugin settings', 'settings']] : []),
+      ...(thing.removable ? [[act('remove'), 'Remove from Vaults', 'close']] : [])];
+    return rows.length ? moreMenu(`Actions for ${thing.name}`, rows) : '';
+  }
   return moreMenu(`Actions for ${thing.name}`, [
     ...(thing.vault.work ? [[act('look'), 'Name and icon', 'edit'], [act('done'), thing.done ? 'Bring back' : 'Mark done', 'check']] : []),
     [act('settings'), 'Settings', 'settings'], [act('delete'), 'Delete vault', 'trash']]);
@@ -92,7 +96,7 @@ const EMPTY = `<section class="pf-empty"><h2>Make your first vault</h2>
 
 /**
  * Builds the page in `host`. `act(name, thing)` does what a button asks: 'new'
- * and 'retry', or a thing's 'pin', 'look', 'done', 'settings' and 'delete'.
+ * and 'retry', or a thing's 'pin', 'look', 'done', 'settings', 'remove' and 'delete'.
  */
 export function openLibrary({ host, signal, act }) {
   const state = { search: '', sort: 'recent', doneOpen: false };

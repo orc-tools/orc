@@ -155,17 +155,18 @@
 /* ---- The chat ---- */
 /* Centred by its margins: a transform would place and clip the menus in it. */
 .dk {
+  --dk-gutter: 20px;
   position: absolute; z-index: 3; bottom: 16px; left: 0; right: 0; margin-inline: auto; box-sizing: border-box; display: flex; flex-direction: column;
   width: min(620px, calc(100% - 32px)); max-height: calc(100% - 32px);
   border: 1px solid var(--border); border-radius: 16px; background: var(--panel); color: var(--text); box-shadow: var(--float-shadow); overflow: hidden;
 }
 .dk[hidden], .dk-open[hidden] { display: none; }
-.dk.has-chat, .dk:has(.dk-body .dk-pending) { height: min(340px, 56%); min-height: min(260px, calc(100% - 32px)); }
+.dk.has-chat, .dk:has(.dk-body .dk-pending) { height: min(360px, 56%); min-height: min(260px, calc(100% - 32px)); }
 .dk.is-tall { height: calc(100% - 32px); }
-.dk-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 8px 10px 4px 16px; }
+.dk-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 10px calc(var(--dk-gutter) - 6px) 6px var(--dk-gutter); }
 .dk-chats { flex: 1; min-width: 0; display: flex; }
 #vaults-view .dk-chats h2 { font-size: 13px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dk-chats orc-menu { min-width: 0; margin-left: -8px; }
+.dk-chats orc-menu { min-width: 0; margin-left: -9px; }
 .dk-chats orc-menu::part(trigger) { height: 28px; min-height: 0; padding-inline: 8px; font-size: 13px; border-color: transparent; background: none; font-weight: 600; color: var(--heading); }
 .dk-chats orc-menu::part(trigger):hover { background: var(--chip); }
 .dk-chats [slot=trigger] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -174,27 +175,39 @@
 .dk-btn[hidden] { display: none; }
 .dk-btn:hover { background: var(--chip); color: var(--heading); }
 .dk-btn svg { width: 14px; height: 14px; }
-.dk-asks { flex: none; margin: 4px 16px 6px; font-size: 13px; color: var(--gate, var(--orange-text)); }
+.dk-asks { flex: none; margin: 4px var(--dk-gutter) 6px; font-size: 13px; color: var(--gate, var(--orange-text)); }
 .dk-asks[hidden] { display: none; }
+/* The turns are words in the head, with their arrows in the list they open. */
+.dk .chat-turns-nav { display: block; position: static; margin: 0 6px 0 8px; white-space: nowrap; }
+.dk .chat-turns-pill { display: flex; padding: 0; border: 0; background: none; }
+.dk .chat-turns-pill > .chat-turns-step { display: none; }
+.dk .chat-turns-pop-steps { display: inline-flex; }
+.dk .chat-turns-toggle { height: 28px; }
+.dk .chat-turns-toggle:not(:hover, [aria-expanded="true"]) { color: var(--muted-strong); font-weight: 500; }
+.dk .chat-turns-popover { top: auto; right: 12px; width: min(356px, calc(100% - 24px)); max-height: min(360px, calc(100% - 76px)); margin-top: 6px; white-space: normal; }
 .dk-body { flex: 1; min-height: 0; display: flex; }
-.dk .chat { --chat-gutter: 16px; --chat-left: 16px; background: none; }
+.dk .chat { --chat-gutter: var(--dk-gutter); --chat-left: var(--dk-gutter); background: none; }
 /* Beside no gutter, the times would lie over the words. */
 .dk .chat-gutter-time { display: none; }
-.dk .chat-scroll { padding: 8px 16px calc(12px + var(--chat-float, 0px)); }
+/* A classic scrollbar sits in the gutter, not beside it. */
+.dk .chat-scroll { padding: 8px calc(var(--dk-gutter) - var(--chat-scrollbar, 0px)) calc(16px + var(--chat-float, 0px)) var(--dk-gutter); }
 #vaults-view .dk-body > .pc-empty { margin: auto; padding: 24px; }
 /* The dock is the box here, so the one the prompt brings goes. */
-.dk .chat-composer { padding: 0; border-top: 1px solid var(--border); }
+.dk .chat-composer { padding: 0 0 16px; border-top: 1px solid var(--border); }
+#vaults-view .dk :is(.chat-composer, .dk-new) textarea { padding: 12px var(--dk-gutter) 6px; }
+#vaults-view .dk .chat-composer footer { padding: 4px var(--dk-gutter) 0; }
+.dk .chat-side-toggle { justify-content: center; width: 28px; padding: 0; gap: 0; font-size: 0; }
 #vaults-view .dk .newconv-prompt, #vaults-view .dk .newconv-prompt:has(textarea:focus-visible) { border: 0; border-radius: 0; background: none; box-shadow: none; outline: 0; }
-.dk :is(.newconv-prompt::before, .nc-beam) { display: none; }
+.dk .newconv-prompt::before, .dk .nc-beam { display: none; }
 .dk-new { flex: 1; min-width: 0; }
 .dk-pending { display: flex; flex-direction: column; height: 100%; }
 .dk-pending .chat-md { white-space: pre-wrap; }
 .dk-pending orc-button { margin-left: auto; }
-#vaults-view .dk-new textarea { box-sizing: border-box; width: 100%; min-height: 48px; max-height: 180px; padding: 6px 16px; border: 0; outline: 0; resize: none; overflow-y: auto; font-size: 14px; }
-#vaults-view .dk-new footer { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px 12px 12px; }
+#vaults-view .dk-new textarea { box-sizing: border-box; width: 100%; min-height: 48px; max-height: 180px; border: 0; outline: 0; resize: none; overflow-y: auto; font-size: 14px; }
+#vaults-view .dk-new footer { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 4px var(--dk-gutter) 16px; }
 .dk-model { flex: 1; min-width: 0; min-height: 30px; }
 .dk-model orc-model-picker { max-width: 200px; }
-#vaults-view .dk-new .pp-error { padding: 0 16px 12px; }
+#vaults-view .dk-new .pp-error { padding: 0 var(--dk-gutter) 12px; }
 .dk-open {
   position: absolute; z-index: 3; bottom: 16px; left: 0; right: 0; width: fit-content; margin-inline: auto;
   display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 1px solid var(--border); border-radius: 20px;
@@ -208,8 +221,14 @@
   .dk { left: auto; right: 16px; width: min(620px, calc(100% - 180px)); }
 }
 @container stage (max-width: 680px) {
-  .dk { right: 8px; bottom: 8px; width: calc(100% - 16px); }
+  .dk { --dk-gutter: 16px; right: 8px; bottom: 8px; width: calc(100% - 16px); }
   .bd-zoom { top: 8px; right: 8px; bottom: auto; left: auto; }
+}
+/* The place goes under its word, to leave a narrow head to the chat's name. */
+@container stage (max-width: 480px) {
+  .dk .chat-turns-nav { margin-inline: 4px 0; }
+  .dk .chat-turns-sep { position: absolute; clip-path: inset(50%); }
+  .dk .chat-turns-pos { display: block; margin-top: 2px; }
 }
 @media (pointer: coarse) {
   :is(.bd-tools, .bd-zoom) { height: 46px; }

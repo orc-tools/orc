@@ -73,8 +73,9 @@ export const byPeople = names => (peopleText(names) ? ` by ${peopleText(names)}`
 export function prBadgeHtml(meta, q = '') {
   const { urls } = resolvePrUrls(meta);
   if (!urls.length) return '';
-  const query = urls.length > 1 && q && prQuery(q);
-  const url = (query && matchingPrUrl(urls, query)) || urls[0];
+  const query = q && prQuery(q);
+  const found = query && matchingPrUrl(urls, query);
+  const url = found || urls[0];
   const pr = githubPr(url);
   const label = pr ? `#${pr.number}` : 'PR';
   const review = url === urls[0] ? meta.prReview : null;
@@ -86,7 +87,7 @@ export function prBadgeHtml(meta, q = '') {
   const title = mark ? '' : multiple;
   const content = mark ? `<span class="pr-tag-icon pr-tag-mark" aria-hidden="true">${mark}</span>${label}` : prChipContent(url, label);
   const name = `Open ${target} in a new tab${status ? `, ${status}` : ''}`;
-  return `<a class="pr-tag" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name)}"${pr ? ` data-pr-number="${label}"` : ''}${title ? ` title="${esc(title)}"` : ''}${mark ? ` data-review="${esc(review.state)}"` : ''}>${content}</a>`;
+  return `<a class="pr-tag" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(name)}"${pr ? ` data-pr-number="${label}"` : ''}${found ? ' data-pr-found' : ''}${title ? ` title="${esc(title)}"` : ''}${mark ? ` data-review="${esc(review.state)}"` : ''}>${content}</a>`;
 }
 
 // The hover card on a reviewed PR chip: who picked it up or approved it, each

@@ -38,7 +38,7 @@ DEFAULT_ANALYSIS_LAUNCH = dict(DEFAULT_LAUNCH)
 DEFAULT_ASK_MODEL = model_defaults.SONNET
 DEFAULT_MODELS = [
     {'id': model_defaults.SONNET, 'label': 'Sonnet 5.5', 'agent': 'claude'},
-    {'id': model_defaults.OPUS, 'label': 'Opus 5.5', 'agent': 'claude'},
+    {'id': model_defaults.OPUS, 'label': model_defaults.claude_label(model_defaults.OPUS), 'agent': 'claude'},
     {'id': model_defaults.HAIKU, 'label': 'Haiku 5.5', 'agent': 'claude'},
     {'id': model_defaults.SOL, 'label': 'Sol 6.2', 'agent': 'codex'},
     {'id': model_defaults.ASTRA, 'label': 'Astra 6.3', 'agent': 'codex'},

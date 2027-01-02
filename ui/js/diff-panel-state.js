@@ -61,6 +61,10 @@ export function sidePanelSidebarWidth() {
   return !sidebar || getComputedStyle(sidebar).position === 'fixed' ? 0 : sidebar.getBoundingClientRect().width;
 }
 
+// Not innerWidth: on a touch screen that also counts what sticks out past the
+// page, as this panel does while it slides in.
+export const sidePanelWindowWidth = () => document.documentElement.clientWidth;
+
 // A run whose panel was left open draws with it from the first frame. The
 // panel's module and stylesheet arrive a moment later, so until then the
 // panel stands empty at its width and the chat lays out beside it once,
@@ -69,7 +73,7 @@ export function sidePanelSidebarWidth() {
 function holdSidePanelSpace() {
   const panel = $('run-diff');
   if (!panel?.hidden || matchMedia(SHEET_MEDIA).matches) return;
-  const width = diffPanelClampWidth(storedSidePanelWidth(), window.innerWidth, sidePanelSidebarWidth());
+  const width = diffPanelClampWidth(storedSidePanelWidth(), sidePanelWindowWidth(), sidePanelSidebarWidth());
   panel.style.setProperty('--run-diff-width', `${width}px`);
   panel.setAttribute('data-holding', '');
   panel.hidden = false;

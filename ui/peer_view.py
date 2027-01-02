@@ -343,6 +343,20 @@ class WindowTransfers:
     def __init__(self):
         self.lock = threading.Lock()
         self.pending = {}
+        self.drafts = {}
+
+    def draft_receipt(self, revision, shown, saved):
+        # Redeeming a ticket isn't acceptance: the user can still cancel
+        # replacement of an unrelated draft on the receiving computer.
+        with self.lock:
+            entry = self.drafts.get(revision)
+            if not entry:
+                return {"saved": False}
+            source, target, confirmed = entry
+            if saved and shown == target:
+                self.drafts[revision] = (source, target, True)
+                return {"saved": True}
+            return {"saved": shown == source and confirmed}
 
     def exchange(self, data, shown):
         with self.lock:
@@ -353,11 +367,19 @@ class WindowTransfers:
                 entry = self.pending.get(key)
                 if not entry or entry[1] != shown:
                     raise peer_link.LinkError(409, "This laptop switch expired. Go back and try again.")
-                return self.pending.pop(key)[2]
+                _, target, payload, source = self.pending.pop(key)
+                revisions = payload.get("revisions")
+                if (payload.get("draft") and isinstance(revisions, list) and revisions
+                        and isinstance(revisions[-1], str) and 0 < len(revisions[-1]) <= 64):
+                    # Keep only the last hop's opaque ID, never the text or files.
+                    self.drafts[revisions[-1]] = (source, target, False)
+                    if len(self.drafts) > 128:
+                        del self.drafts[next(iter(self.drafts))]
+                return payload
             if len(self.pending) >= 40:
                 raise peer_link.LinkError(429, "Too many pending laptop switches. Try again in a minute.")
             key = secrets.token_urlsafe(24)
-            self.pending[key] = (now + 60, data["target"], data["payload"])
+            self.pending[key] = (now + 60, data["target"], data["payload"], shown)
             return {"key": key}
 
 

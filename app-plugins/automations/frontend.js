@@ -1,5 +1,6 @@
 import { confirmChange } from '/js/confirm-change.js';
 import { $, announce } from '/js/core.js';
+import { failureText } from '/js/dom-text.js';
 import { askAutomations, noticeStyle, pressNotice } from '/js/laid-out-notice.js';
 import { loadingSceneHtml } from '/js/loading-scene.js';
 import { glideFrom } from '/js/motion.js';
@@ -10,10 +11,10 @@ import { DAY, HEADER_LINE, HEARD, POSTS, e, back, template, dateText, when, gith
 import { NO_LISTS, picked, relist } from './linear.js';
 import { fitInputs, pickedTool, relistTools, toolNote } from './tools.js';
 import { history, startWith, trace } from './editor.js';
-import { chooser, overview, savedList, shareable } from './overview.js';
+import { chooser, overview, savedList, shareable, unread } from './overview.js';
 import { decisions } from './decisions.js';
 import { bindBlocks } from './blocks.js';
-import { addBlock, builder, checkedFile, inStack, lastWords, lead, lostWhy, matches, moveBlock, newNotice, pinned, result, setTo, shownRow, stage, strip, toolInputs } from './builder.js';
+import { addBlock, builder, checkedFile, inStack, lastWords, lostWhy, matches, moveBlock, newNotice, pinned, result, setTo, shownRow, stage, strip, toolInputs } from './builder.js';
 import { NAMES, fields, ink, missing, named } from './output.js';
 import { MOST_PARTS, lineAt } from './parts.js';
 import { MOST_BLOCKS, stepList } from './steps.js';
@@ -76,8 +77,8 @@ export function activate({signal,base,commands,view}) {
   noticeStyle();
   const list = {filter:'All', search:'', selected:'', kept:'', example:'prep', fixes:new Map()};
   let data, draft, page, templateId, requestId = 0, timer, busy = false, dirty = false, described = null;
-  // When Run now was last pressed, and whether the next load keeps the open block.
-  let started = 0, stay = false;
+  // When Run now was last pressed, whether the next load keeps the open block, and what the page says of a refresh that failed.
+  let started = 0, stay = false, missed = '';
   // The page's own width in tokens, for its styles: under WebKit's zoom a container query measures the wrong one.
   const widths = new ResizeObserver(() => {
     root.dataset.under = [930, 760, 600].filter(width => root.clientWidth <= width).join(' ');
@@ -103,7 +104,7 @@ export function activate({signal,base,commands,view}) {
   async function api(action, body) {
     const response = await fetch('/api/automations' + (action ? '/' + action : ''), {
       signal, cache:'no-store', ...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),
-    });
+    }).catch(err => { throw signal.aborted ? err : new Error(failureText(err.message)); });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || 'Could not load automations.');
     return value;
@@ -120,7 +121,7 @@ export function activate({signal,base,commands,view}) {
         `<a class="event-head" href="#automations/${e(h.rule)}${h.id ? '/' + e(h.id) : ''}"><strong>${e(h.name)}</strong>${e(status[stateOf(h)] || h.status)}<small>${e(dateText(h.at))} · ${e(h.result)}</small></a>`).join('') || '<p class="empty">No triggers yet.</p>'}</div></div>`;
     } else if (page) inner = draft ? builder(draft,data,state,page === 'new' ? startWith(templateId) : '') : `<div class="stage">${back}Automation unavailable.</div>`;
     else inner = overview(data,list);
-    root.innerHTML = `<div class="message" role="status">${e(data.errors.join(' '))}</div>${inner}`;
+    root.innerHTML = `<div class="message" role="status">${e(missed || data.errors.join(' '))}</div>${inner}`;
     if (more && find('.more')) find('.more').open = true;
     if (said && find('[data-said]')?.dataset.said === said) find('[data-said]').open = true;
     claudePicker(find('orc-model-picker[data-model]'), draft?.model);
@@ -149,6 +150,11 @@ export function activate({signal,base,commands,view}) {
     try {
       const next = await api();
       if (id !== requestId || root.hidden) return;
+      // What a failed refresh said goes with the first one that works, changed or not.
+      if (missed && find('.message')?.textContent === missed) message(data.errors.join(' '));
+      missed = '';
+      // With nothing on the page yet there is nothing to keep, so this read draws it even when it matches the last visit's.
+      if (find('.loading-scene, .unread')) refresh = false;
       const focused = root.contains(document.activeElement) && document.activeElement;
       const keep = focused && focused.closest('.overview') && focused.matches('[data-filter], [data-select], [data-example], .paper footer *');
       if (refresh && (busy || 'dragging' in root.dataset || (focused && !keep && !draft) || find('video, .preview[open]'))) return;
@@ -192,10 +198,10 @@ export function activate({signal,base,commands,view}) {
       }
     } catch (err) {
       if (id !== requestId) return;
-      if (find('.loading-scene')) root.innerHTML = '<p class="message" role="status"></p>';
-      message(err.message);
+      if (find('.loading-scene')) root.innerHTML = unread(err.message);
+      else if (!missed && !find('.unread')) message(missed = 'Could not refresh your automations. What you see is from the last update.');
     } finally {
-      if (id === requestId && !root.hidden && page !== 'new') timer = setTimeout(() => load(true), going() ? 2000 : 9000);
+      if (id === requestId && !root.hidden && (page !== 'new' || find('.unread'))) timer = setTimeout(() => load(true), going() ? 2000 : 9000);
     }
   }
   // While a run is going, or was just asked for, the page keeps up with it.
@@ -310,11 +316,10 @@ export function activate({signal,base,commands,view}) {
   fitTablet();
   view({hash:'automations',subroutes:true,show,hide});
   // Redraws with every block gliding from where it was, so a move reads as a move.
-  function redraw(change, focus, dropped) {
+  function redraw(change, focus) {
     const at = new Map([...root.querySelectorAll('.block')].map(el => [el.dataset.name, el.getBoundingClientRect()]));
-    const block = change();
+    change();
     draw();
-    if (dropped && block?.name) at.set(block.name, dropped);
     root.querySelectorAll('.block').forEach(el => glideFrom(el, at.get(el.dataset.name)));
     if (focus) find(focus)?.focus({preventScroll:true});
   }
@@ -618,16 +623,15 @@ export function activate({signal,base,commands,view}) {
     else return false;
     return true;
   }
-  bindBlocks(root, {list:'.flow', item:'.block:not(.last)', grip:'.block-head', tray:'[data-new]:not(:disabled)', scroller:root, signal,
-    fixed:() => lead(draft) + pinned(draft),
-    drop:({from, add, to, rect}) => {
+  bindBlocks(root, {list:'.flow', item:'.block.movable', handle:'.block-head', tray:'[data-new]:not(:disabled)', signal,
+    drop:({from, add, to}) => {
       change();
-      const at = to - lead(draft);
-      redraw(() => add ? addBlock(draft,state,add.dataset.new,at) : moveBlock(draft,state,from - lead(draft),at), null, rect);
+      const offset = pinned(draft);
+      redraw(() => add ? addBlock(draft,state,add.dataset.new,to + offset) : moveBlock(draft,state,from + offset,to + offset));
     }});
-  bindBlocks(root, {list:'.parts:not(.set)', item:'.part', grip:'.part-row', tray:'[data-new-part]', scroller:root, signal, fixed:() => 1,
-    drop:({from, add, to}) => add ? newPart(add.dataset.newPart, to - 1)
-      : changeParts(parts => parts.splice(to - 1, 0, ...parts.splice(from - 1, 1)))});
+  bindBlocks(root, {list:'.parts:not(.set)', item:'.part:not(.first)', handle:'.part-row', tray:'[data-new-part]', signal,
+    drop:({from, add, to}) => add ? newPart(add.dataset.newPart, to)
+      : changeParts(parts => parts.splice(to, 0, ...parts.splice(from, 1)))});
   // Pressing the header, a line or a button in the preview opens its words.
   root.addEventListener('click', event => {
     const at = event.target.closest('.stage-view [data-part-at]')?.dataset.partAt;
@@ -852,6 +856,13 @@ export function activate({signal,base,commands,view}) {
       return;
     }
     if (repair.press(el)) return;
+    if (act === 'reload') {
+      el.textContent = 'Trying…';
+      // Long enough to see that it tried, however fast it fails.
+      await Promise.all([load(false, el === document.activeElement && 'a, button'), new Promise(done => setTimeout(done, 500))]);
+      el.textContent = 'Try again';
+      return;
+    }
     if (act === 'send-test') { sendTest(el); return; }
     if (act === 'export') {
       const rules = data.rules.filter(shareable);

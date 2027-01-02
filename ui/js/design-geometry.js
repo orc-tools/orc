@@ -3,6 +3,7 @@
 // compares with the same gap in the build. A view is {x, y, scale}: a point in
 // the design's own pixels is drawn at `x + point * scale`.
 import { gapLines } from './measure-gaps.js';
+import { Transform, zoomAround as anchored } from './zoom.js';
 
 export const RULER = 20;
 // As close as `orc-figma check` asks for, so the tab and Ship agree.
@@ -15,16 +16,17 @@ export const clampScale = scale => Math.min(SCALES[1], Math.max(SCALES[0], scale
 // Zoom while the point under the pointer stays under it.
 export function zoomAround(view, scale, x, y) {
   const next = clampScale(scale);
-  const ratio = next / view.scale;
-  return { scale: next, x: x - (x - view.x) * ratio, y: y - (y - view.y) * ratio };
+  const to = anchored(new Transform(view.scale, view.x, view.y), next, x, y);
+  return { scale: next, x: to.x, y: to.y };
 }
 
-// The whole box in the pane, never larger than life, with room for its label.
+// What stays clear round a frame, with room for its label over it.
+const CLEAR = { x: RULER + 26, y: RULER + 44, end: 26 };
+// The whole box in the pane, never larger than life, in the middle of its width.
 // `largest` lets it go further.
 export function fitView(box, pane, largest = 1) {
-  const left = RULER + 26, top = RULER + 44, edge = 26;
-  const scale = clampScale(Math.min(largest, (pane.width - left - edge) / box.width, (pane.height - top - edge) / box.height));
-  return { scale, x: left - box.x * scale, y: top - box.y * scale };
+  const scale = clampScale(Math.min(largest, (pane.width - CLEAR.x - CLEAR.end) / box.width, (pane.height - CLEAR.y - CLEAR.end) / box.height));
+  return { scale, x: Math.max(CLEAR.x, (RULER + pane.width - box.width * scale) / 2) - box.x * scale, y: CLEAR.y - box.y * scale };
 }
 
 const CLOSER = 1.25;
@@ -42,11 +44,11 @@ export function boundsOf(boxes) {
 export function closeView(box, frame, pane) {
   const room = 24;
   const { scale } = fitView({ x: 0, y: 0, width: box.width + room * 2, height: box.height + room * 2 }, pane, CLOSEST);
-  const start = fitView({ x: 0, y: 0, width: 1, height: 1 }, pane);
+  const whole = fitView(frame, pane, scale);
   const along = (axis, size) => {
-    const space = pane[size] - start[axis] - 26, first = start[axis] - frame[axis] * scale;
-    if (frame[size] * scale <= space) return first;
-    return clamp(start[axis] + space / 2 - (box[axis] + box[size] / 2) * scale, first + space - frame[size] * scale, first);
+    const space = pane[size] - CLEAR[axis] - CLEAR.end, first = CLEAR[axis] - frame[axis] * scale;
+    if (frame[size] * scale <= space) return whole[axis];
+    return clamp(CLEAR[axis] + space / 2 - (box[axis] + box[size] / 2) * scale, first + space - frame[size] * scale, first);
   };
   return { scale, x: along('x', 'width'), y: along('y', 'height') };
 }
@@ -133,6 +135,15 @@ export function measurePair(from, to) {
   return measured;
 }
 
+// Where a gap's number goes: the middle of its line. The space round a part has a
+// side the part is not on, `away`, -1 or 1, and a number too big for the gap moves
+// that way until it is clear of the part.
+export function numberSpot({ x1, y1, x2, y2 }, away, { width, height }, scale) {
+  const down = x1 === x2, long = Math.abs(down ? y2 - y1 : x2 - x1) * scale;
+  const by = away ? away * Math.max(0, (down ? height : width) + 4 - long) / 2 / scale : 0;
+  return { x: (x1 + x2) / 2 + (down ? 0 : by), y: (y1 + y2) / 2 + (down ? by : 0) };
+}
+
 const EDGES = { top: 'Top', right: 'Right', bottom: 'Bottom', left: 'Left' };
 
 // The readout's rows: each gap in Figma beside the same one in the build. A
@@ -143,18 +154,7 @@ export function compareGaps({ figma, built }) {
   return names.map(side => ({ side, name: EDGES[side] || '', figma: value(figma, side), built: value(built, side) }));
 }
 
-export function compareSizes(figma, built) {
-  return [['Width', 'width'], ['Height', 'height']].map(([name, key]) => ({
-    side: key, name, figma: figma ? Math.round(figma[key]) : null, built: built ? Math.round(built[key]) : null }));
-}
-
 export const isOff = ({ figma, built }) => figma != null && built != null && Math.abs(built - figma) > CLOSE;
-
-export function differenceText(row) {
-  if (row.figma == null || row.built == null) return '';
-  if (!isOff(row)) return 'Matches';
-  return row.built < row.figma ? `${row.figma - row.built} too small` : `${row.built - row.figma} too big`;
-}
 
 // The gaps to show for a pair. A line of what is off is about one edge, so only
 // the edge with its two numbers counts when there is one.
@@ -201,13 +201,14 @@ export function bandsFor(line, from, to, side) {
 // gives each one from its parent's.
 export function flattenLayers(root) {
   const parts = [];
-  const visit = (layer, x, y) => {
+  const visit = (layer, x, y, around) => {
     if (layer.width != null && layer.height != null) {
-      parts.push({ id: layer.id, name: layer.name, box: { x, y, width: Number(layer.width), height: Number(layer.height) } });
+      parts.push({ id: layer.id, in: around, name: layer.name, type: layer.type, text: layer.type === 'text' ? layer.name : '',
+        box: { x, y, width: Number(layer.width), height: Number(layer.height) } });
     }
-    for (const child of layer.children || []) visit(child, x + Number(child.x || 0), y + Number(child.y || 0));
+    for (const child of layer.children || []) visit(child, x + Number(child.x || 0), y + Number(child.y || 0), layer.id);
   };
-  visit(root, 0, 0);
+  visit(root, 0, 0, null);
   return parts;
 }
 

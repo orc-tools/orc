@@ -73,7 +73,7 @@ def _published(run_dir):
     participants = authority.get("participants") if isinstance(authority, dict) else None
     if not isinstance(participants, list) or len(participants) != 1 or not isinstance(participants[0], dict):
         return None
-    return participants[0]
+    return {**participants[0], "ampReturn": authority.get("ampReturn")}
 
 
 def stale(run_dir, meta):
@@ -94,9 +94,15 @@ def stale(run_dir, meta):
     live = _git_head(repo)
     if not live:
         return None
-    if live == proven.get("head") and meta.get("buildBaseCommit") == proven.get("base"):
-        return None
+    same_tree = live == proven.get("head") and meta.get("buildBaseCommit") == proven.get("base")
+    if same_tree:
+        from linked_pr import amp_binding
+        if not (meta.get("openedByRun") and meta.get("ampThread")
+                and amp_binding(meta["ampThread"]) != proven.get("ampReturn")):
+            return None
     result = {"head": live, "provenHead": proven.get("head")}
+    if same_tree:
+        result["ampChanged"] = True
     record = meta.get(KEY)
     if (isinstance(record, dict) and record.get("head") == live and record.get("state") == "running"
             and current(meta, live) is None):
@@ -193,7 +199,8 @@ def card(meta, stale_review, now=None):
                "action": "reverify-fix", "pendingLabel": "Sent to the session"}
         return [reverify, fix, {"notice": note}]
     reverify.pop("secondary")
-    reverify["note"] = "The branch moved to %s after Ship review was published." % short
+    reverify["note"] = ("The Amp thread or remote branch changed. Review the latest result before shipping."
+                        if stale_review.get("ampChanged") else "The branch moved to %s after Ship review was published." % short)
     return [reverify]
 
 

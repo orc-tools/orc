@@ -127,6 +127,7 @@
 .pp-foot { display: flex; align-items: center; gap: 12px; }
 .pp-model { flex: 0 1 auto; min-width: 0; min-height: 36px; }
 .pp-model orc-model-picker { max-width: 260px; }
+.vault-picker-effort { width: 238px; max-width: 100%; }
 .pp-fine { margin-left: auto; font-size: 12px; color: var(--muted-strong); white-space: nowrap; }
 .pp-go {
   display: inline-flex; align-items: center; gap: 8px; flex: none; min-height: 40px; padding: 0 18px; cursor: pointer;
@@ -205,6 +206,9 @@
 }
 @container stage (max-width: 620px) {
   .pp-console { bottom: 12px; padding: 12px; }
+  #vault-new-form { gap: 8px; }
+  .vc-refs { max-height: none; }
+  .vault-create .pp-foot { gap: 6px; }
   /* Room for a hint of two lines, which WebKit leaves out of a box's height. */
   #vaults-view .pp-console textarea { min-height: 68px; }
   .pp-foot { flex-wrap: wrap; }

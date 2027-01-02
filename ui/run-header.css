@@ -1,7 +1,7 @@
 /* main */
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 /* A theme's top glow (--head-glow) is painted on main, not on #head inside
-   the run workspace, so the #conn, #ui-stale, #release-update and #restore-sessions banners
+   the run workspace, so the #conn and #restore-sessions banners
    (direct children of main) sit on top of it rather than pushing it down.
    84px is the run header's height. */
 main:has(#head:not([hidden])) {
@@ -200,26 +200,8 @@ main:has(#head:not([hidden])) {
 .typing-fx > * { position: absolute; left: var(--x); top: var(--y); line-height: 1; white-space: nowrap; }
 #typing-fx-mirror { position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none; overflow: hidden; contain: layout style; }
 @media (forced-colors: active), print { .typing-fx { display: none; } }
-/* Same accent offer recipe as #restore-sessions below: the page still works,
-   it just runs the scripts from before Orc updated, or a newer public
-   release is waiting on GitHub. */
-#ui-stale, #release-update {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
-  margin: 10px 22px 0; padding: 8px 10px 8px 14px; font-size: 12.5px; color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-radius: 8px;
-}
-#ui-stale[hidden], #release-update[hidden] { display: none; }
-#release-update.is-bad {
-  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
-  background: color-mix(in srgb, var(--red) 10%, transparent);
-}
-.release-update-text { min-width: 0; overflow-wrap: anywhere; }
-.release-update-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.release-update-notes { color: var(--accent-text); font-weight: 600; white-space: nowrap; }
 /* accent, not yellow: sessions waiting to come back are an offer, not a
-   warning. Same margin/radius recipe as the two banners above it. */
+   warning. */
 #restore-sessions {
   margin: 10px 22px 0; padding: 10px 14px; font-size: 12.5px; color: var(--text);
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
@@ -277,7 +259,9 @@ main:has(#head:not([hidden])) {
      room for Branch and three tools now, and honour wider counts too. */
   #head[data-branch] h2::before { min-width: 326px; }
   #head > h2 { display: inline; margin-right: 10px; }
-  #head > #links { display: inline-flex; vertical-align: middle; margin: 3px 0; }
+  /* Less room than the title's own line, so chips beside it never make the
+     header taller and the page under it holds still as they come and go. */
+  #head > #links { display: inline-flex; vertical-align: middle; margin: -3px 0 -1px; }
   /* Only the run tools, which are out of flow: the row takes no room. */
   #head > #links:where(:not(:has(> :not(.run-tools, [hidden])))) { display: contents; }
   /* An open side panel makes the header a wrapping row beside the run tools,
@@ -286,6 +270,9 @@ main:has(#head:not([hidden])) {
     display: flex; flex-wrap: wrap; align-items: center;
     padding-right: calc(var(--run-tools-right) + var(--run-tools-room));
   }
+  #head:has(.side-panel-chip[aria-expanded="true"]) > #links { margin: 1px 0; }
+  /* On a row of their own (fitRunTitle in artifact.js) the chips stand clear of the title. */
+  #head > #links[data-below], #head:has(.side-panel-chip[aria-expanded="true"]) > #links[data-below] { margin-top: 5px; }
   #head:has(.side-panel-chip[aria-expanded="true"]) > h2 {
     display: flex; align-items: center; min-width: 0; margin: 0 10px 0 0;
   }
@@ -317,7 +304,9 @@ main:has(#head:not([hidden])) {
 }
 #head a.linear-ticket:hover { background: var(--button-hover-chip); border-color: var(--accent); color: var(--heading); }
 #head span.linear-ticket { cursor: default; }
-#title .linear-ticket { margin-left: 8px; }
+/* The gap before each chip is a wide space, which a line break drops, so a chip that wraps starts at the title's edge. */
+#title { word-spacing: 8px; }
+#title > * { word-spacing: normal; }
 #head .linear-ticket svg { width: 1em; height: 1em; flex-shrink: 0; }
 #links a.pr-link, #links a.slack-review, #links a.harness-thread, #links .worktree-app-chip, #links .qa-chip { display: inline-flex; align-items: center; gap: 4px; }
 #links a.pr-link.is-prior { opacity: .72; }
@@ -347,7 +336,23 @@ main:has(#head:not([hidden])) {
    nothing here depends on color alone. */
 /* both badges are chips now, so layout comes from the component; the icon is
    slotted and still needs to keep its size inside that flex row */
-#links .link-badge svg { flex-shrink: 0; }
+#links :is(.link-badge, .run-links-chip) svg { flex-shrink: 0; }
+/* One linked run is named in its chip; a long title ends in an ellipsis. */
+#links .link-badge::part(chip) { padding: 3px 10px; font-weight: 400; line-height: 15px; }
+#links .link-badge[href]::part(chip) { color: var(--heading); }
+#links .link-badge .link-badge-name {
+  max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#links .link-badge span:not(.sr-only) { padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; cursor: inherit; }
+#links .run-links-chip { display: inline-flex; align-items: center; gap: 4px; }
+#links .run-links-chip[aria-expanded="true"] { border-color: var(--accent); }
+#links .run-links-chevron { color: var(--muted-strong); }
+/* A long list scrolls, so it never covers the chip that closes it. The height
+   placeContextMenu writes inline allows the whole window. */
+#run-links-menu { width: min(400px, 100vw - 16px); max-width: none; max-height: min(440px, 60vh) !important; }
+#run-links-menu.orc-menu a[role="menuitem"] { flex-direction: row; align-items: center; gap: 10px; }
+.run-links-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.run-links-state { flex: none; font-size: 12px; color: var(--muted-strong); }
 /* A dead link is the one badge that is not a link, and it has to look unlike
    one at rest — hover and cursor are not states a reader can see. It drops the
    chip's Soft Fill and dims its edge, which is exactly how it read before both

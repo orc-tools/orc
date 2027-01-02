@@ -10,9 +10,10 @@ import threading
 import time
 
 import codex_rpc
+import harnesses
 
 MODEL_ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/+\[\]-]{0,199}\Z')
-_locks = {agent: threading.Lock() for agent in ('claude', 'codex', 'gemini')}
+_locks = {}
 _cache = {}
 _expires = {}
 
@@ -126,14 +127,21 @@ def _gemini():
 _loaders = {'claude': _claude, 'codex': _codex, 'gemini': _gemini}
 
 
+def _loader(agent):
+    return _loaders.get(agent) or getattr(harnesses.get(agent), 'discover_models', None)
+
+
 def models_for(agent, *, discover=True):
     if not discover:
         return [dict(row) for row in _cache.get(agent, [])]
-    with _locks[agent]:
+    load = _loader(agent)
+    if load is None:
+        return []
+    with _locks.setdefault(agent, threading.Lock()):
         if time.monotonic() < _expires.get(agent, 0):
             return [dict(row) for row in _cache.get(agent, [])]
         try:
-            rows = _loaders[agent]()
+            rows = load()
             seen = set()
             valid = []
             for row in rows:
@@ -151,6 +159,6 @@ def models_for(agent, *, discover=True):
 
 
 def snapshot(agents):
-    available = [agent for agent in agents if agent in _loaders]
+    available = [agent for agent in agents if _loader(agent) is not None]
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         return dict(zip(available, pool.map(models_for, available)))

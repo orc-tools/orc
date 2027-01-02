@@ -25,7 +25,7 @@ import re
 import model_catalog
 import project_settings
 
-OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+OPUS, SONNET, HAIKU = "claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"
 ASTRA, SOL = "gpt-6.3-astra", "gpt-6.2-sol"
 NEON, HYDROGEN = "gemini-4-neon", "gemini-4-hydrogen"
 LAUNCH = {"claude": OPUS, "codex": ASTRA}
@@ -38,10 +38,9 @@ USES = {
     "codex": {ASTRA: ("runs with no model picked",), SOL: ("background tasks", "merge conflicts", "Swarm checks")},
     "gemini": {NEON: ("pictures", "Swarm checks"), HYDROGEN: ("merge conflicts",)},
 }
-# Every id Orc sets on its own, plus an earlier launch default that saved
-# records may still carry.
-SHIPPED = {agent: frozenset(models) | ({"gpt-6.1-sol"} if agent == "codex" else set())
-           for agent, models in USES.items()}
+# Include earlier launch defaults that saved records may still carry.
+EARLIER = {"claude": {"claude-opus-5-5"}, "codex": {"gpt-6.1-sol"}}
+SHIPPED = {agent: frozenset(models) | EARLIER.get(agent, set()) for agent, models in USES.items()}
 # Where config.json keeps the newer models the user accepted for those jobs:
 # {agent: {family: {"model": id}}}.
 OWN_KEY = ("ui", "ownModels")

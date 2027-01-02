@@ -33,6 +33,47 @@ keeps the draft and never retries automatically.
 Amp stays chosen, with its model and effort, across sends and reloads until you
 choose a computer in **Run on**.
 
+## Work sent from Chat
+
+A confirmed project task sent with `orc-start-run --agent amp` belongs to the
+chat that sent it. The opened-runs card and `orc-start-run --list` show it
+even before a run exists. With the host server running, Orc checks a single
+task about every three minutes. It rotates through up to four tasks at a
+time, sharing list pages and spacing checks according to how many reads
+they used. Of 48 automatic reads per account per rolling hour, Orc budgets
+40 for checks and keeps eight for bringing finished work back. **Refresh
+delayed** means Orc will retry automatically. Sign in with the sending account and keep
+**Show your Amp threads** on. Only an exact launch receipt replay can link
+an older task to a chat.
+
+If Amp opened its own PR, Orc checks GitHub for the project's original
+repository and target branch. A commit on the PR must match the commit Orc
+copied from the thread or carry that exact thread's `Amp-Thread-ID` trailer.
+A link in a reply can help find the PR. A mention in the PR description
+cannot confirm it. **Merged**, **Closed without merging** and **Archived
+in Amp** move to the finished list. The opening chat gets one notice.
+If GitHub finds no match at archive time, Orc checks again after delays of
+five minutes, one hour and one day. A later **Merged** result updates the
+card without another Amp read or chat notification.
+
+If a task leaves the active list, Orc checks the sending account's list
+including archives within the same read limit. **Not listed in Amp** means
+Orc could not confirm an archive. **Open in Amp** opens the thread on
+ampcode.com in a new tab. These checks never change a thread or a PR.
+
+Orc reports questions, failures and missing reports to Chat. Approvals stay
+in Amp. A passing report starts Write PR automatically and updates the same
+run on later fixes. Orc checks for a matching GitHub PR first. The run tests
+the combined result locally and stops at Ship. Ask the chat to merge the
+batch in order if that's what you want. It waits for each landing and checks
+the next change against the new target. A changed target needs fresh proof.
+The opening chat can use the thread ID or link for `orc-run show`, `merge`,
+`retry-merge` and `resolve-merge`. Normal project delivery rules apply.
+
+Fix integration problems in the run. Ask explicitly to send a failure back
+to the same Amp thread. If delivery is unknown, check the thread before
+taking further action. Never repeat the send on a timeout.
+
 ## When Amp finishes
 
 On an orb thread started outside Orc, **Ship with Amp** drafts a message asking
@@ -40,12 +81,12 @@ the agent to use its [ship prompt](https://ampcode.com/docs/orbs/shipping).
 Review or edit it, then press **Send**. This may push directly to the base branch.
 Check Amp’s reply for the result. For the exact Changes menu, use **Open in Amp**.
 
-On a project thread sent from Orc, use **Write PR** below. If Amp finished
+On a project thread sent from the composer, use **Write PR** below. If Amp finished
 without a report, **Request report** drafts a follow-up asking for the commits
 and checks Orc needs. Suggested replies on finished work also open as drafts.
 
-**Archive** asks for confirmation, then hides the finished remote thread in
-Amp and Orc. You can restore it in Amp.
+In **Amp runs**, swipe left on a finished remote thread or choose **Archive**
+in its chat. Confirm to hide the thread in Amp and Orc. You can restore it in Amp.
 
 ## Bring it back as a pull request
 
@@ -60,7 +101,7 @@ press **Write PR**. Orc then:
 3. Has your default agent write the PR body, then stops at Ship, which shows
    the checks Amp reports. Nothing is pushed until you press Ship.
 
-Ask for fixes in the thread, not in the run. When Amp finishes them the button
+For composer launches, ask for fixes in the thread. When Amp finishes them the button
 says **Update PR**, and adds the new commits to the same run. Merge conflicts
 are fixed here, as for any run.
 
@@ -152,8 +193,8 @@ together.
 subscription linked to Amp, each pinned with `--features model:<model>`. The
 newest CLI's own model table lacks the first two, so Orc names them
 `anthropic/claude-opus-5-6` and `anthropic/claude-sonnet-5-6` and starts them in
-that mode. Opus 5.5 is `claude-code` itself, and the default. Every other model
-is a mode Amp names, as `provider/model`. Amp runs it on the subscription or key
+that mode. Opus 5.6 is the default, and Opus 5.5 is `claude-code` itself. Every
+other model is a mode Amp names, as `provider/model`. Amp runs it on the subscription or key
 you linked for that provider, else on its own billing:
 
 - Claude: `anthropic/claude-sonnet-5-5`, `anthropic/claude-fable-5-2`,

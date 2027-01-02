@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -38,6 +39,7 @@ class Service:
         self.crews = Crews(context['run_factory'], context['run_waterfall'])
         self.folder = Path(context['config_dir']()) / 'orc-hive'
         self.plots_path = self.folder / 'plots.json'
+        self._sync = threading.local()
         self.usage = Usage(
             self.folder, context['year_usage'], now,
             encryption_key=self._encryption_key,
@@ -49,6 +51,8 @@ class Service:
             pf.register('orc-hive', self)
 
     def _encryption_key(self):
+        if hasattr(self._sync, "key"):
+            return self._sync.key
         getter = self.context.get('encryption_key')
         return getter() if callable(getter) else None
 
@@ -61,16 +65,20 @@ class Service:
         if pf is not None:
             pf.notify_changed('orc-hive')
 
-    def _read_plots(self):
+    def _read_plots(self, *, strict=False):
         key = self._encryption_key()
         try:
             data, was_enc = orc_crypto.read_maybe_encrypted_json(self.plots_path, PLOTS_DOMAIN, key)
             if not isinstance(data, dict):
-                return {}
+                raise ValueError("Invalid Hive plots")
             if key is not None and not was_enc and data:
                 self._write_plots(data)
             return data
-        except (OSError, ValueError, orc_crypto.CryptoError):
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            if strict:
+                raise
             return {}
 
     def _write_plots(self, data):
@@ -79,6 +87,14 @@ class Service:
         orc_crypto.write_maybe_encrypted_json(self.plots_path, data, PLOTS_DOMAIN, key)
 
     def sync(self, client, state, _base_dir):
+        # Usage also writes from its sampling thread. Only pin this pass.
+        self._sync.key = client.key
+        try:
+            return self._sync_docs(client, state)
+        finally:
+            del self._sync.key
+
+    def _sync_docs(self, client, state):
         changed = False
         # Older clients share a single baseline. Never import their inflated counts.
         state.pop('usage', None)
@@ -95,7 +111,7 @@ class Service:
         plots_state = state.setdefault('plots', {})
         if connect_files.sync_json_doc(
             client, 'plots.json',
-            read_local=lambda: self._read_plots() or None,
+            read_local=lambda: self._read_plots(strict=True) or None,
             write_local=self._write_plots,
             merge_fn=_merge_plots,
             state=plots_state,

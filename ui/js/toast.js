@@ -11,8 +11,10 @@
 // covers Chat's message box or a full-screen player's controls. It sits
 // beside the box when there is room, otherwise clears it vertically.
 
+import { failureText } from './dom-text.js';
 import { PHONE_MEDIA } from './layout-media.js';
 import { floatRect, overBrowser } from './over-browser.js';
+import { lostRelease } from './press-hold.js';
 
 export const TOAST_MS = 10000;
 const DURATION = { error: TOAST_MS, success: 6000, info: 6000, loading: Infinity };
@@ -34,6 +36,10 @@ const SWIPE_START_PX = 4;
 const FLICK_PX = 10;
 const FLICK_VELOCITY = 0.11;
 const SWIPE_PX = 24;
+// A trackpad's first events wander. Wait for this much before taking the gesture.
+const WHEEL_START_PX = 8;
+// Wheel events have no finger-up, so a pause this long is the end of a gesture.
+const WHEEL_QUIET_MS = 90;
 const CARD_RADIUS = 10;
 
 const ICONS = {
@@ -195,10 +201,23 @@ export function toast(title, options = {}) {
   return handle;
 }
 
-// A failure reported after its own page has gone: work that was shown as done
-// straight away and then turned out not to be.
+/**
+ * Shows a failure that has no place on the page: a command's from ⌘K, a menu's,
+ * or one that comes back after its own page has gone. It is also spoken.
+ */
 export function showToast(message) {
-  return toast(message, { tone: 'error' });
+  return toast(failureText(message), { tone: 'error' });
+}
+
+/**
+ * Copies `text` and says so, or says it did not. Call it inside the press:
+ * WebKit refuses a clipboard write that starts any later.
+ */
+export function copyWithToast(text, title, description = text) {
+  // A page opened over plain http has no clipboard at all, which throws here.
+  return new Promise(resolve => resolve(navigator.clipboard.writeText(text))).then(
+    () => toast(title, { tone: 'success', description }),
+    () => toast('Copy failed', { tone: 'error' }));
 }
 
 // What an action on several runs could not do: `kept` holds each run it left
@@ -567,7 +586,7 @@ function swipeable(item) {
     const dx = event.clientX - start.x;
     const velocity = dx / Math.max(1, event.timeStamp - start.time);
     const flick = dx >= FLICK_PX && velocity > FLICK_VELOCITY;
-    if (dx <= Math.abs(event.clientY - start.y) || (dx < SWIPE_PX && !flick)) return reset();
+    if (!('swiping' in el.dataset) || (dx < SWIPE_PX && !flick)) return reset();
     finish();
     remove(item, { swiped: true });
   };
@@ -579,19 +598,22 @@ function swipeable(item) {
     finish();
     start = { x: event.clientX, y: event.clientY, id: event.pointerId };
     drag = new AbortController();
+    // Let go where no pointerup reached the page. The mouse says nothing about a finger.
+    if (event.pointerType !== 'touch') window.addEventListener('mousemove', move => {
+      if (lostRelease(move)) reset();
+    }, { capture: true, signal: drag.signal });
     window.addEventListener('pointerup', end, { capture: true, signal: drag.signal });
     window.addEventListener('pointercancel', cancel, { capture: true, signal: drag.signal });
     window.addEventListener('blur', cancel, { signal: drag.signal });
   });
   el.addEventListener('pointermove', event => {
     if (!start || event.pointerId !== start.id) return;
-    // Let go outside the card or window, so no pointerup reached this toast.
-    if (!event.buttons) { reset(); return; }
     const dx = event.clientX - start.x;
-    if (!swiped) {
+    if (!('swiping' in el.dataset)) {
       if (Math.abs(dx) < SWIPE_START_PX) return;
       swiped = true;
-      if (Math.abs(dx) <= Math.abs(event.clientY - start.y)) return reset();
+      // A swipe can set off at a slant. It counts once it is mostly sideways.
+      if (Math.abs(dx) <= Math.abs(event.clientY - start.y)) return;
       // Holding the card still before a flick does not slow the flick down.
       start.time = event.timeStamp;
       try { el.setPointerCapture(event.pointerId); } catch {}
@@ -611,4 +633,68 @@ function swipeable(item) {
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
+  wheelSwipeable(item);
+}
+
+const fingersRight = event => (event.webkitDirectionInvertedFromDevice ?? true) ? -event.deltaX : event.deltaX;
+
+// Two fingers moving right on a trackpad, which arrive as wheel events.
+function wheelSwipeable(item) {
+  const { el } = item;
+  let pull = null;
+  el.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.deltaMode !== 0) return;
+    if (!pull || event.timeStamp - pull.last > WHEEL_QUIET_MS) pull = { x: 0, y: 0, ignored: false };
+    pull.last = event.timeStamp;
+    if (pull.ignored) return;
+    pull.x += fingersRight(event);
+    pull.y += event.deltaY;
+    const sideways = pull.x > Math.abs(pull.y);
+    // Browsers let a page keep the gesture from going Back only from its first event.
+    if (sideways && event.cancelable) event.preventDefault();
+    if (Math.abs(pull.x) + Math.abs(pull.y) < WHEEL_START_PX) return;
+    if (sideways) {
+      followWheel(item, pull.x, event);
+      pull = null;
+    } else pull.ignored = true;
+  }, { passive: false });
+}
+
+// Takes every wheel event until the gesture ends, wherever the card has gone,
+// so its momentum never closes the next card or sends the page Back.
+function followWheel(item, x, first) {
+  const { el } = item;
+  const gesture = new AbortController();
+  let quiet = 0;
+  let peak = 0;
+  let low = 0;
+  const finish = () => {
+    clearTimeout(quiet);
+    gesture.abort();
+    if (item.gone) return;
+    delete el.dataset.swiping;
+    el.style.setProperty('--swipe', '0px');
+    cardsMoved();
+  };
+  const move = event => {
+    const speed = Math.abs(event.deltaX);
+    // Momentum only slows down, so picking up speed again is the next flick.
+    if (item.gone && low <= peak / 2 && speed > 2 * low + 4) return finish();
+    if (speed > peak) peak = low = speed;
+    else if (speed) low = Math.min(low, speed);
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+    clearTimeout(quiet);
+    quiet = setTimeout(finish, WHEEL_QUIET_MS);
+    if (item.gone) return;
+    if (event !== first) x += fingersRight(event);
+    el.dataset.swiping = '';
+    el.style.setProperty('--swipe', `${x > 0 ? x : x / 6}px`);
+    cardsMoved();
+    if (x < SWIPE_PX) return;
+    delete el.dataset.swiping;
+    remove(item, { swiped: true });
+  };
+  window.addEventListener('wheel', move, { capture: true, passive: false, signal: gesture.signal });
+  move(first);
 }

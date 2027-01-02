@@ -5,7 +5,7 @@ import { $, esc, presentRun, runs, runsLoaded, stateText } from './core.js';
 import { runProject, sidebarRunTitle } from './filters.js';
 import { loadStyle } from './lazy-css.js';
 import { linearBadgesIn } from './linear-issues.js';
-import { galleryComputers, gallerySnapshot, launchLaptops, pollLaptop } from './linked-runs.js';
+import { galleryComputers, gallerySnapshot, launchLaptops, pollLaptop, thisComputer } from './linked-runs.js';
 import { threadSources, threadStateLabel } from './plugin-threads.js';
 import { AMP, destinations, references } from './runback-references.js';
 
@@ -91,7 +91,7 @@ function watch(field, read, render) {
 }
 
 function details({ row, computer }) {
-  const place = row.thread ? row.thread.place || 'Amp' : computer?.name || 'This computer';
+  const place = row.thread ? row.thread.place || 'Amp' : (computer || thisComputer()).name;
   const state = row.thread ? threadStateLabel(row.thread.state) : stateText(presentRun(row).state);
   const project = row.thread ? row.meta.projectContext : runProject(row).label;
   return [project, place, state].filter(Boolean).join(' · ');

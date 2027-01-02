@@ -23,7 +23,7 @@ from urllib.parse import parse_qs
 import harnesses
 import windows_host
 
-from . import amp_accounts, amp_handover, amp_launch, amp_threads, amp_usage
+from . import amp_accounts, amp_handover, amp_launch, amp_returns, amp_threads, amp_usage
 from .amp_headless import AMP_THREAD_ID, archive_command
 
 STATUS = "/api/amp-account"
@@ -84,6 +84,31 @@ class Clip(NamedTuple):
     timer: threading.Timer
 
 
+def check_return(run_dir, meta, base):
+    """Re-read a confirmed chat launch without syncing or starting a turn."""
+    import sqlite3
+    import integrations
+    import run_relationships
+
+    root = Path(os.environ.get("ORC_CONFIG_DIR") or Path.home() / ".orc")
+    thread = meta["ampThread"]["id"]
+    try:
+        row = amp_returns.records(root).get(thread)
+        if (not row or row["child"] != run_dir.name or row["opener"] != meta["openedByRun"]
+                or run_dir.name in run_relationships.detached_child_ids(run_relationships.read_store(root))):
+            raise ValueError("Check the original chat and the confirmed Amp launch before shipping.")
+        config = json.loads((root / "config.json").read_text())
+        if not isinstance(config, dict):
+            raise ValueError("Check the Amp account settings before shipping.")
+        service = Service({"home": Path.home(), "allow_network": True, "config_dir": lambda: root,
+                           "read_config": lambda: (config, False), "owns_thread": lambda _: False})
+        return amp_returns.check_current(service, row, thread, meta, base, integrations.enabled(config, "github"))
+    except amp_threads.ThreadsError as error:
+        raise ValueError(str(error)) from error
+    except (OSError, sqlite3.Error, json.JSONDecodeError) as error:
+        raise ValueError("Cannot verify the original Amp launch. Check the account and try again.") from error
+
+
 class Service:
     def __init__(self, context, run=subprocess.run, which=shutil.which, popen=subprocess.Popen,
                  platform=sys.platform, clock=time.monotonic):
@@ -122,6 +147,8 @@ class Service:
         self.clip = None
         self.capability_lock = threading.Lock()
         self.handover_lock = threading.Lock()
+        self.return_lock = threading.Lock()
+        self.next_return = 0
 
     def _probe(self, timeout=20):
         binary = self.which("amp")
@@ -262,14 +289,16 @@ class Service:
         seen = set()
         offset = 0
         while offset is not None:
-            rows, following = amp_threads.list_threads(binary, offset, run=self.run)
+            rows, following = amp_threads.list_threads(binary, offset, run=self.run, strict=True)
+            if any(not AMP_THREAD_ID.fullmatch(item) for item in rows):
+                raise amp_threads.ThreadsError("Amp returned an unreadable thread list. Try again.")
             if thread in rows:
                 return offset, rows
             if following and seen.issuperset(rows):
                 raise amp_threads.ThreadsError("Amp repeated a page of threads. Try again.")
             seen.update(rows)
             offset = following
-        raise amp_threads.ThreadsError("This thread is unavailable here. Check the run list.")
+        raise amp_threads.NotListed("This thread is unavailable in Orc.")
 
     def _sent(self):
         config_dir = self.context.get("config_dir")
@@ -533,8 +562,12 @@ class Service:
                 raise amp_threads.ThreadsError("Invalid message. Send up to 16,000 characters.")
         acting = sending or archive
         history = not acting and cursor != "none"
-        with self.reading(thread, (submission or {}).get("scope"), acting, history=history) as (binary, row, scope):
+        lock = amp_returns.claim(self.context["config_dir"](), thread) if sending else contextlib.nullcontext()
+        with lock, self.reading(thread, (submission or {}).get("scope"), acting, history=history) as (binary, row, scope):
             if sending:
+                owner = amp_returns.records(self.context["config_dir"]()).get(thread)
+                if owner and owner["account"] != scope:
+                    raise amp_threads.ThreadsError("Switch back to the Amp account that sent this task.")
                 digest = hashlib.sha256(json.dumps([scope, thread, text]).encode()).hexdigest()
                 claim = Path(self.context["config_dir"]()) / "amp-messages" / nonce
                 if claim.exists():
@@ -591,6 +624,11 @@ class Service:
                 return {"archived": True}
             if "replyTo" in submission and (not prompt or submission["replyTo"] != prompt["id"]):
                 raise amp_threads.ThreadsError("Amp's question changed. Check the latest reply before sending.")
+            try:
+                amp_returns.hold(self.context, owner, "Waiting for Amp to finish the requested update.",
+                                 sending=work["turn"])
+            except ValueError as error:
+                raise amp_threads.ThreadsError(str(error)) from error
             # As with a launch, a message is claimed before Amp hears it, so a
             # repeated request never sends it twice, even after a restart.
             try:
@@ -682,7 +720,7 @@ class Service:
             raise amp_threads.ThreadsError(CHANGED)
 
     @contextlib.contextmanager
-    def reading(self, thread, scope=None, acting=False, *, media=False, history=True):
+    def reading(self, thread, scope=None, acting=False, *, media=False, history=True, archive_offset=None):
         """``(binary, {title, url}, scope)`` of one thread while no other
         account can take over the CLI, which switches accounts globally.
         ``acting`` needs the ``scope`` the thread was read under."""
@@ -696,7 +734,7 @@ class Service:
             binary = self.which("amp")
             url = amp_threads.thread_url(thread)
             if self.owns_thread(url):
-                raise amp_threads.ThreadsError("This thread is unavailable here. Check the run list.")
+                raise amp_threads.ThreadsError("This thread is unavailable in Orc.")
             with self.lock:
                 hint = next((start for (account, start), ids in reversed(self.page_ids.items())
                              if account == current and thread in ids), None)
@@ -707,7 +745,26 @@ class Service:
                 checked = time.time_ns() // 1000
                 export = (pool.submit(amp_threads.conversation, binary, thread, self.command, history=history)
                           if not acting and hint is not None else None)
-                offset, rows = self._find_thread(binary, thread, hint)
+                try:
+                    offset, rows = self._find_thread(binary, thread, hint)
+                except amp_threads.NotListed:
+                    self.check_account(current)
+                    if archive_offset is None:
+                        raise
+                    # Only a confirmed launch may check one archive page per
+                    # turn. This never grants access to a chat or an action.
+                    try:
+                        archived, following = amp_threads.list_threads(
+                            binary, archive_offset, run=self.run, include_archived=True)
+                    finally:
+                        self.check_account(current)
+                    if thread in archived and archived[thread].get("archived") is not False:
+                        yield binary, {"archived": True}, current
+                    elif thread not in archived and following:
+                        yield binary, {"archiveOffset": following}, current
+                    else:
+                        raise
+                    return
                 row = rows[thread]
                 # A known chat checks the account once after both reads in
                 # chat(). Verify before any action or new page hint here.
@@ -720,6 +777,27 @@ class Service:
                 if export:
                     result["chat"] = export.result()
             yield binary, result, current
+
+    def opened_threads(self):
+        return amp_returns.listing(self.context["config_dir"]())
+
+    def sweep_waiting_runs(self):
+        if not (self.context.get("owns_native_app") and self.clock() >= self.next_return
+                and self.allow_network and self.is_enabled()
+                and not self.context["is_preview"]()
+                and not self.context["is_demo"]() and self.read_config()[0].get("ampThreads") is not False
+                and (Path(self.context["config_dir"]()) / "amp-returns.db").exists()
+                and self.return_lock.acquire(blocking=False)):
+            return
+
+        self.next_return = self.clock() + 15
+
+        def poll():
+            try:
+                amp_returns.sweep(self)
+            finally:
+                self.return_lock.release()
+        threading.Thread(target=poll, daemon=True, name="amp-returns").start()
 
     def launch_whole_runs(self, opener, repo, items, choices, claim_guard):
         return amp_launch.chat_runs(self, opener, repo, items, choices, claim_guard)
@@ -740,7 +818,7 @@ class Service:
                 self._answer(handler, result)
             return True
         if path.startswith(THREADS + "/"):
-            match = re.fullmatch(THREADS + "/([^/]+)(?:(/messages|/pr|/archive)|/media/([a-f0-9]{32})/([a-f0-9]{64}))?", path)
+            match = re.fullmatch(THREADS + "/([^/]+)(?:(/messages|/pr|/archive|/close-pr)|/media/([a-f0-9]{32})/([a-f0-9]{64}))?", path)
             if not match or method != ("POST" if match[2] else "GET"):
                 return False
             if not handler._signed_in_device():
@@ -748,12 +826,22 @@ class Service:
                 return True
             submission = (handler.read_json_object(100000) or {}) if match[2] else None
             try:
+                if match[2] == "/close-pr":
+                    try:
+                        self._answer(handler, amp_returns.choose_local(self, match[1], submission))
+                    except ValueError as error:
+                        handler.json_error(409, str(error), False)
+                    except OSError:
+                        handler.json_error(409, "Check the PR and refresh Ship before retrying.", False)
+                    return True
                 if match[3]:
                     self._serve_media(handler, match[1], match[3], match[4])
                     return True
                 cursor = handler.headers.get("X-Orc-Amp-Messages", "") if method == "GET" else ""
                 self._answer(handler, amp_handover.request(self, match[1], submission) if match[2] == "/pr"
                              else self.chat(match[1], submission, archive=match[2] == "/archive", cursor=cursor))
+            except amp_threads.NotListed as error:
+                handler.json_error(409, str(error), False, code="not-listed")
             except (amp_threads.ThreadsError, amp_handover.HandoverError) as error:
                 handler.json_error(409, str(error), False)
             return True

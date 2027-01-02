@@ -101,8 +101,8 @@ real fallback; Projects and Automations are required because they are part of Or
 A required package without a theme has no row in Settings → Plugins. A required package is switched on at startup even where an older Orc had it off. A fresh unattended installation can select optional packages with
 `./install.sh --plugins=jellyfish` (empty `--plugins=` selects only the required packages).
 Without that flag, a fresh shell install enables required packages, public
-themes and packages marked `onByDefault`. The graphical installer also enables
-all public themes. Its theme choice sets which one Orc uses.
+themes and packages marked `onByDefault`. So does the graphical installer. Its
+theme choice sets which one Orc uses.
 
 After setup, Orc enables new public themes once, without switching the active
 theme. The registry remembers IDs in `catalogSeen` so themes you skipped,
@@ -130,7 +130,8 @@ such package without enabling the ones left out.
 `orc-app-plugin adopt` runs the same step by hand.
 
 An optional package that sets `"onByDefault": true` is included in a fresh
-shell install's automatic default setup.
+install, from the shell or the graphical installer, where its platform is
+supported.
 The installer's Plugins step does not offer it, and `./install.sh
 --plugins=…` installs only the optional packages it names. For example,
 [QA browser](qa-browser/orc-plugin.json) sets both `onByDefault` and
@@ -530,8 +531,13 @@ Other supported contributions:
   `tone` of `gate` means the user is needed and `work` means something is
   running. `status` may be a function, for words that depend on the time. To
   change the picture between draws, keep `host` and change it. Call it as
-  `folder?.(…)` in a package that also runs on an older Orc (see Link
-  Arcade).
+  `folder?.(…)` in a package that also runs on an older Orc.
+  `"vault": true` at the top level of `orc-plugin.json` lets such a package come
+  and go like a vault: its folder's menu has **Remove from Vaults**, which
+  switches it off and keeps its data, and while it is off **New vault → Start
+  from a template** lists it by its name and description, switches it on and
+  opens it. Leave out `viewGroup`, so its sidebar button is the user's pin (see
+  Link Arcade).
   `threads(agent, list)` puts conversations the package's agent keeps outside Orc
   in the run list, each on a card that carries the agent's mark and opens its
   `url` in a new window. Pass `{openInView: true}` as the third argument after registering
@@ -574,8 +580,10 @@ Other supported contributions:
   For a file limit, mount `point.pictureChoices.node` in the note and call
   `point.pictureChoices.show(blobs)` to offer individual checkboxes. Send a
   picture only when `point.pictureChoices.includes(blob)` is true.
-  `runTab({id, label, icon, when, mount})` adds a side panel tab beside
-  Pull request. Use a lowercase slug unique within the package, a short
+  `runTab({id, label, icon, when, mount, beside})` adds a tab to a run's own
+  row. With `beside: true` it goes in the side panel instead, after Files, where
+  it stays open next to Chat, and follows the user to other runs that offer it
+  until they close it or pick another tab. Use a lowercase slug unique within the package, a short
   label, an optional SVG element and an optional synchronous `when(run)`
   predicate. Orc evaluates it on run changes. `mount({run, slot, signal,
   draftChat})` fills the slot when selected and can return a cleanup function
@@ -636,7 +644,7 @@ Other supported contributions:
   is on its way, queued or being worked on. The returned function unregisters
   (see Secrets).
   A package's own `<textarea data-orc-attach>` takes pasted and dropped files
-  of any kind, as New conversation does, and with `data-orc-attach="images"` only pictures.
+  of any kind, as New run does, and with `data-orc-attach="images"` only pictures.
   `data-orc-attach-drop` on the card around it takes a drop anywhere there.
   `trayImages(field)` from `/js/prompt-composer.js` lists what it holds.
   `extendCheckRows(plugin, render)` from `/js/run-checks.js` draws more under
@@ -953,7 +961,7 @@ Other supported contributions:
   `branch` layer. Standalone reviews call the provider once per changed
   `layer` in order (`branch`, `staged`, `unstaged`, `untracked`). Use
   `request["readSource"](path)` for the bytes on the new side of that layer.
-  It returns `None` for unavailable source, links and files over 2 MB. A file
+  It returns `None` for unavailable source, links and files over 8 MB. A file
   on disk may differ from the one in the commit or index. Detected renames
   use the destination path. A pure rename has no added lines. Orc captures
   each layer's findings and suggestions before calling the provider again.
@@ -1351,11 +1359,19 @@ run in the list as a district of a town, with a board of what Orc uses. It
 opens from the sidebar or in a window of its own, only on the computer that
 runs Orc. It is on by default, and switching it off sticks.
 
+### iPhone simulator
+
+The bundled [iPhone simulator](ios-simulator/README.md) package puts a live
+Xcode simulator in the side panel, next to Chat, in every run on an iOS app. It
+works only in Orc on the Mac that runs the simulator. It is on by default there,
+and switching it off sticks.
+
 ### Link Arcade
 
 The bundled [Link Arcade](link-arcade/README.md) package keeps links,
-pictures, clips and notes in one library and arranges them on boards. It is
-off until switched on. Its optional sync uses a private Cloudflare R2 bucket
+pictures, clips and notes in one library and arranges them on boards. It is on
+by default as a folder on the Vaults page, and removing it there or switching it
+off sticks. Its optional sync uses a private Cloudflare R2 bucket
 of the user's own.
 
 ### Figma

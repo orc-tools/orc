@@ -186,7 +186,7 @@
   #head a.linear-ticket { vertical-align: baseline; margin-block: 8px 18px; }
   #head:where(:not(:has(#links > :not(.run-tools, [hidden])))) a.linear-ticket { margin-block: 2px; }
   :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head { padding-top: 4px; }
-  :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head h2 { display: flex; min-width: 0; margin-bottom: 8px; }
+  :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head h2 { display: flex; gap: 8px; min-width: 0; margin-bottom: 8px; }
   :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head h2:has(a.linear-ticket) { align-items: baseline; }
   :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head a.linear-ticket { margin-block: 8px 4px; }
   :where(main:has(.newconv-prompt:focus-within #chat-prompt, #chat-prompt[data-hold-header])) #head h2 > * { flex: none; }
@@ -248,10 +248,10 @@
   }
   /* The title and its links pan together. Give the words first claim on
      spare room, but never squash a link into the next link or the tabs. */
-  #head h2 { display: flex; align-items: center; flex: 1 0 auto; margin: 0; }
+  #head h2 { display: flex; align-items: center; gap: 4px; flex: 1 0 auto; margin: 0; }
   #head h2 > * { flex: none; }
   #head h2 > .run-title-text { flex: 1 0 auto; width: 4ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  #head .linear-ticket { margin-left: 4px; padding-inline: 5px; }
+  #head .linear-ticket { padding-inline: 5px; }
   #links { flex: none; flex-wrap: nowrap; margin: 0 0 0 8px; }
   #links > * { flex: none; white-space: nowrap; }
   #links a.qa-chip { padding-inline: 6px; }
@@ -261,8 +261,13 @@
   #tabbar {
     position: absolute; top: var(--orc-shell-row-top, 7px); height: 44px;
     right: var(--tools-inset);
-    max-width: max(182px, 100% - var(--short-head-left) - var(--tools-inset) - 264px);
+    max-width: max(138px, 100% - var(--short-head-left) - var(--tools-inset) - 264px);
     padding: 0; border: 0; background: none;
+  }
+  /* Below 667px the count goes under Turns, which leaves the title room. */
+  @media (max-width: 666px) {
+    .chat-turns-sep { position: absolute; clip-path: inset(50%); }
+    .chat-turns-pos { display: block; margin-top: 2px; }
   }
   /* The popover measures from the viewport, not main. */
   #tabbar .chat-turns-popover {
@@ -335,12 +340,13 @@
   #list .sub-tags :is(a, button):not(.tag-dropped), #list .run-plan-link {
     position: relative; z-index: 1; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center;
   }
-  #list .sub-tags button.fork-tag {
-    justify-content: center; font-size: 13px; white-space: nowrap;
+  /* A small pill inside the whole target. */
+  #list .sub-tags :is(button.fork-tag, .pr-tag) {
+    justify-content: center; padding-block: 3px; white-space: nowrap;
     border-block: 10px solid transparent; background-clip: padding-box;
     border-radius: 12px / 22px;
   }
-  #list .sub:has(.fork-toggle) .run-end { height: 38px; }
+  #list button.fork-tag { font-size: 13px; }
 }
 
 @media (max-width: 540px) and (orientation: portrait) {

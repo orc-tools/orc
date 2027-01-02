@@ -1,9 +1,11 @@
 import { EDIT_ICON, EXTERNAL_ICON, announce, esc } from './core.js';
+import { failureText } from './dom-text.js';
 import { replyEditorHtml, wireReplyEditor } from './pr-review-card.js';
 import { PR_COMMENTS_TAB, rememberReviewCard, roundCards, prRoundCardPending, registerPrRoundPush } from './pr-review-state.js';
 export { prRoundCardPending, repaintPrRoundCard } from './pr-review-state.js';
 import { agentWorking, prPushButton, prPushPending, reviewRequestName, shotsStaleText } from './run-presentation.js';
 import { pushPick, pushSplitHtml } from './push-split.js';
+import { cardOpen, flipCardPreference, foldButtonHtml, slideAttrs, wireCardFold } from './chat-card.js';
 import { commentBodyHtml, commentHunkHtml, commentPlace } from './review-comment.js';
 
 // A PR feedback round finishes in Chat. Once the agent has acted on the
@@ -48,6 +50,8 @@ export function notePrRoundPush(run, state, { postReplies: picked, requestReview
     // Push commits leaves the replies for Push comments, so that card comes back.
     if (state === 'done' && entry.pushing?.postReplies) entry.landed = entry.pushing.commit;
     entry.pushing = null;
+    // Why it was refused is under the heading, so a minimized card opens to say it.
+    if (error && !cardOpen(foldKey(run))) flipCardPreference(foldKey(run), 'minimized');
   }
   entry.repaint?.();
 }
@@ -88,7 +92,7 @@ export function roundEntry(run) {
       // What the reader opened and is writing outlives each new read of the round.
       view: same ? previous.view : { open: null, edits: new Map(), saves: new Map(), errors: new Map(), focus: null },
       refused: same && commit === (run.meta.prFeedback?.commit ?? null) ? previous.refused : '' };
-    next.read = fetchRound(run.id).then(round => { next.round = round; next.fresh = true; next.error = ''; }, error => { if (!next.round) next.error = error.message; })
+    next.read = fetchRound(run.id).then(round => { next.round = round; next.fresh = true; next.error = ''; }, error => { if (!next.round) next.error = failureText(error.message); })
       .then(() => { if (roundCards.get(run.id) === next) next.repaint?.(); });
   }
   rememberReviewCard(roundCards, run.id, entry);
@@ -176,6 +180,9 @@ function commentsText(count) {
 // does not, the gap stays at the end of the first line and what follows wraps
 // to the start of the next, instead of a stray right-aligned line of its own.
 const WRAP_GAP = '<span class="prr-wrap-gap" aria-hidden="true"></span>';
+
+// The card folds to its heading, kept across a reload. A new round opens again.
+const foldKey = run => `orc-round-card:${run.id}:${run.meta.prFeedback?.round ?? ''}`;
 
 // The comments the reader has open, kept across a reload. A round starts with
 // its first one open.
@@ -416,8 +423,10 @@ function cardHtml(run, entry) {
   const who = authorsText(threads);
   // The round should have retaken them; a capture that failed says so here.
   const stale = shotsStaleText(meta);
-  return `<div class="prr" role="region" aria-label="Review comments">
-    <div class="prr-top"><span class="prr-dot" aria-hidden="true"></span><div class="prr-head"><strong>${heading}</strong>${outcomeChips(threads)}${who ? `${WRAP_GAP}<span class="prr-who">${esc(who)}</span>` : ''}</div></div>
+  const open = cardOpen(foldKey(run));
+  return `<div class="prr${open ? '' : ' is-minimized'}" role="region" aria-label="Review comments">
+    <div class="prr-top"><span class="prr-dot" aria-hidden="true"></span><div class="prr-head"><strong>${heading}</strong>${outcomeChips(threads)}${who ? `${WRAP_GAP}<span class="prr-who">${esc(who)}</span>` : ''}</div>${foldButtonHtml(open, ' data-round-key="fold"')}</div>
+    <div class="chat-pr-slide"${slideAttrs(open)}><div class="chat-pr-slide-in">
     ${commentsHtml(run, entry, pushing || !!entry.pushing)}
     ${!count && entry.error ? `<p class="prr-note">${esc(entry.error)} The PR comments tab has the details.</p>` : ''}
     ${stale ? `<p class="prr-note">${esc(stale)} The push keeps the PR's old ones until they are retaken.</p>` : ''}
@@ -426,6 +435,7 @@ function cardHtml(run, entry) {
       : `${action === 'push' && choosable && !pushing ? pushSplitHtml({ label, choice })
         : `<orc-button variant="primary" size="compact" data-chat-action="${action}"${pushing ? ' disabled' : ''}>${pushing ? (action === 'push' ? 'Pushing…' : 'Posting…') : label}</orc-button>`}<span>${detail}</span>`}${action !== 'push' && replies > 1 ? WRAP_GAP + threadsLink(run, 'Post them one at a time in PR comments')
         : count ? '' : WRAP_GAP + threadsLink(run, 'Read the threads in PR comments')}</div>
+    </div></div>
   </div>`;
 }
 
@@ -440,6 +450,7 @@ function paint(host, run, entry) {
   host.hidden = (!entry.round && !entry.error) || !prRoundCardPending(run);
   const held = focusIn(host);
   host.innerHTML = host.hidden ? '' : cardHtml(run, entry);
+  if (!host.hidden) wireCardFold(host.querySelector('.prr'), foldKey(run));
   if (!host.hidden && entry.round) {
     wireComments(host, run, entry);
     putFocusBack(host, entry.view, held);

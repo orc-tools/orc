@@ -1,4 +1,5 @@
 import { $, esc } from '/js/core.js';
+import { pictureIcon } from '/js/app-plugins.js';
 import { extendChatBanners } from '/js/chat.js';
 import { prefillNewConversation } from '/js/panel-navigation.js';
 import { dashboard, draft, evidence, selectedRow, setup, summary, targetFor } from './dashboard.js';
@@ -10,14 +11,13 @@ export function activate({ signal, base, commands, settings, view }) {
   style.rel = 'stylesheet';
   style.href = base + 'datadog.css';
   document.head.append(style);
-  const logo = `<img src="${base}icon.png" alt="" width="20" height="20">`;
   const button = document.createElement('orc-icon-button');
   button.id = 'datadog-btn';
   button.setAttribute('href', '#datadog');
   button.setAttribute('label', 'Datadog');
   button.dataset.caption = 'Datadog';
   button.setAttribute('size', 'compact');
-  button.innerHTML = logo;
+  button.innerHTML = pictureIcon(base + 'icon.png');
   if ($('sidebar-more')) $('sidebar-more').before(button);
   else $('sidebar-footer')?.append(button);
 
@@ -25,7 +25,7 @@ export function activate({ signal, base, commands, settings, view }) {
   section.id = 'datadog-view';
   section.setAttribute('aria-labelledby', 'dd-title');
   section.hidden = true;
-  section.innerHTML = `<header><h1 id="dd-title" tabindex="-1">${logo} Datadog</h1></header>
+  section.innerHTML = `<header><h1 id="dd-title" tabindex="-1"><img src="${base}icon.png" alt="" width="24" height="24"> Datadog</h1></header>
     <div class="dd-content"><div id="dd-message" role="alert"></div><div id="dd-body"><p class="is-waiting" role="status">Loading…</p></div></div>`;
   $('settings-view').before(section);
   const body = $('dd-body');

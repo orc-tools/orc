@@ -61,9 +61,7 @@
 .home-media { margin-top: 20px; }
 .home-tile small {
   position: absolute; left: 9px; right: 36px; bottom: 5px; z-index: 2;
-  display: block; font-size: 12px; line-height: 1.3;
-  color: color-mix(in srgb, white 86%, transparent);
-  text-shadow: 0 1px 2px color-mix(in srgb, black 75%, transparent);
+  display: block; font-size: 12px; line-height: 1.3; color: var(--muted-strong);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
   opacity: 0; transform: translateY(14px);
   transition: transform .2s cubic-bezier(.22, 1, .36, 1), opacity .18s ease-out;
@@ -180,13 +178,18 @@
   transition: transform .2s cubic-bezier(.22, 1, .36, 1);
 }
 .home-tile figcaption strong {
-  color: white; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  text-shadow: 0 1px 2px color-mix(in srgb, black 75%, transparent);
+  color: var(--heading); font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .home-tile figcaption button {
-  pointer-events: auto; font-size: 12px; flex: none; min-width: 28px; min-height: 28px; color: white;
+  pointer-events: auto; font-size: 12px; flex: none; min-width: 28px; min-height: 28px;
 }
-.home-tile figcaption button:is(:hover, [aria-pressed="true"]):not(:disabled) {
+/* A tile is a plain panel until its picture arrives. Then the words are white
+   on a dark fade, whatever the theme. */
+.home-tile[data-state="waiting"] .home-picture::after { content: none; }
+.home-tile[data-state="picture"] :is(strong, small) { color: white; text-shadow: 0 1px 2px color-mix(in srgb, black 75%, transparent); }
+.home-tile[data-state="picture"] small { color: color-mix(in srgb, white 86%, transparent); }
+.home-tile[data-state="picture"] figcaption button { color: white; }
+.home-tile[data-state="picture"] figcaption button:is(:hover, [aria-pressed="true"]):not(:disabled) {
   color: white; border-color: transparent; background-color: color-mix(in srgb, white 22%, transparent);
 }
 .home-tile figcaption button:focus-visible { outline-offset: -2px; }

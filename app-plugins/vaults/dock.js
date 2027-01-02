@@ -5,9 +5,8 @@ import { focusChatComposer, chatMounted, closeChat, draftInChat, mountChat, save
 import { attachmentKind, attachmentName, attachmentUrl, splitAttachments } from '/js/chat-timeline.js';
 import { esc, runById, toast } from '/js/core.js';
 import { launchAttempts } from '/js/launch-attempts.js';
-import { createLaunchSelection, launchSetup } from '/js/launch-selection.js';
 import { ATTACH_ICON, ATTACH_LABEL, promptComposerHtml } from '/js/prompt-composer.js';
-import { ensureLaunchControls } from '/js/secondary-screens.js';
+import { mountVaultPicker } from './create.js';
 import { icon } from './parts.js';
 
 const LOOKS_KEY = 'orc.projects.chat';
@@ -18,38 +17,6 @@ function readLooks() {
 }
 const refreshRuns = then => document.dispatchEvent(new CustomEvent('orc:runs-stale', { detail: { then } }));
 
-// Orc's own model picker. It starts where New conversation would, and what is
-// picked here stays here.
-async function mountPicker(slot) {
-  const kept = new Map();
-  await ensureLaunchControls();
-  const selection = createLaunchSelection({ storage: {
-    getItem: key => kept.get(key) ?? localStorage.getItem(key), setItem: (key, value) => kept.set(key, String(value)), removeItem: key => kept.set(key, '') } });
-  selection.open();
-  slot.innerHTML = '<orc-model-picker floating aria-label="Model for this chat"><div slot="foot"><orc-effort-slider orc></orc-effort-slider></div></orc-model-picker>';
-  const picker = slot.firstElementChild, slider = picker.querySelector('orc-effort-slider');
-  const draw = () => {
-    const state = selection.snapshot();
-    slider.parentElement.hidden = !state.takesEffort && !state.fixedEffort;
-    slider.selection = picker.selection = state;
-    picker.setup = launchSetup(state);
-  };
-  picker.addEventListener('change', event => {
-    if (event.target !== picker) return;
-    selection.restore(picker.choice);
-    draw();
-  });
-  slider.addEventListener('change', () => {
-    selection.choose({ effort: slider.value });
-    draw();
-  });
-  draw();
-  return () => {
-    const { agent, model, effort = '' } = selection.value;
-    return { agent, model, effort };
-  };
-}
-
 /**
  * Builds the chat in `host`. `start(id, message)` starts a chat of the record
  * `id` with its first message, {prompt, agent, model, effort}, and resolves to
@@ -57,11 +24,11 @@ async function mountPicker(slot) {
  * chat, or over the page while the chat is folded away. Over a page with its
  * own box, the button the chat folds into goes in `bar`, clear of that box.
  */
-export function openDock({ host, bar, signal, notices, start }) {
+export function openDock({ host, page, bar, signal, notices, start }) {
   const dock = document.createElement('section');
   dock.className = 'dk';
   dock.setAttribute('aria-label', 'Vault chat');
-  dock.innerHTML = `<header class="dk-head"><div class="dk-chats"></div>
+  dock.innerHTML = `<header class="dk-head"><div class="dk-chats"></div><div class="dk-turns"></div>
       <a class="dk-btn" data-dock="open" aria-label="Open this chat on its own page" title="Open on its own page">${icon('open')}</a>
       <button type="button" class="dk-btn" data-dock="tall"></button>
       <button type="button" class="dk-btn" data-dock="fold" aria-label="Fold the chat away" title="Fold away">${icon('minus')}</button></header>
@@ -75,7 +42,7 @@ export function openDock({ host, bar, signal, notices, start }) {
     opener.className = project?.away ? 'cmp-btn cmp-btn-compact' : 'dk-open';
     if (opener.parentElement !== home) home.append(opener);
   }
-  const [head, asks, body, aside] = dock.children, [names, openLink, tall] = head.children;
+  const [head, asks, body, aside] = dock.children, [names, turns, openLink, tall] = head.children;
 
   let project = null, chats = [], looks = readLooks(), shown = null;
   const chosen = new Map(); // project slug -> the chat picked, '' for a new one
@@ -132,8 +99,9 @@ export function openDock({ host, bar, signal, notices, start }) {
     box.dataset.orcAttachmentKey = `project-chat:${slug}`;
     box.value = written.get(slug) || '';
     const composerBox = form.querySelector('.newconv-prompt');
-    let picked = () => ({}), field = box;
-    mountPicker(form.querySelector('.dk-model')).then(read => { picked = read; }, () => {});
+    const { model, effort } = project.chatDefaults;
+    let picked = () => ({ agent: 'claude', model, effort }), field = box;
+    mountVaultPicker(form.querySelector('.dk-model'), project.chatDefaults, { chat: true }).then(read => { picked = read; }, () => {});
     const canSend = () => field === box && (box.value.trim() || window.orcTextareaHasAttachments?.(box));
     const fit = () => {
       field.style.height = 'auto';
@@ -275,7 +243,15 @@ export function openDock({ host, bar, signal, notices, start }) {
       return;
     }
     const key = `${project.slug}/${id}`;
-    if (!id) {
+    if (!id && !project.chatDefaults) {
+      const waiting = page.waitingHtml();
+      if (shown?.waiting === waiting) return;
+      closeChat();
+      clearBody();
+      shown = { waiting };
+      body.innerHTML = waiting;
+      body.querySelector('[data-vault-retry]')?.addEventListener('click', page.retry);
+    } else if (!id) {
       if (shown?.key !== key || shown.composer?.runId) shown = { key, composer: openComposer() };
     } else if (!run) {
       if (shown?.composer?.runId === id) return;
@@ -287,7 +263,7 @@ export function openDock({ host, bar, signal, notices, start }) {
     else {
       shown = { key, run: true };
       clearBody();
-      mountChat(run, body);
+      mountChat(run, body, turns);
     }
   }
 
@@ -324,7 +300,7 @@ export function openDock({ host, bar, signal, notices, start }) {
   hide();
 
   return {
-    /** Shows the chats of `next`, {slug, name, away}, newest first. */
+    /** Shows the chats of `next`, {slug, name, away, chatDefaults}, newest first. */
     show(next, found) {
       const known = new Set(found.map(chat => chat.id));
       started.set(next.slug, (started.get(next.slug) || []).filter(chat => !known.has(chat.id)));

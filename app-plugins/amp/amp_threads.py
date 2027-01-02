@@ -1,11 +1,11 @@
-"""The signed-in account's Amp threads, read from ``amp threads list``: those
-it has not archived, whether an Orc run, the CLI or ampcode.com started them."""
+"""The signed-in account's Amp threads. The normal list excludes archives."""
 import hashlib
 import json
 import os
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import urllib.parse
 from datetime import datetime, timezone
@@ -26,8 +26,16 @@ ORB_ROOT = "/home/user/workspace"
 _SCOPE_LOCK = threading.Lock()
 
 
+class Throttled(ValueError):
+    """A bounded export hit Amp's rate limit."""
+
+
 class ThreadsError(Exception):
     """The command did not answer. Its message is safe to show."""
+
+
+class NotListed(ThreadsError):
+    """A complete list did not include this ID. This alone says nothing about access."""
 
 
 def thread_url(thread):
@@ -74,23 +82,35 @@ def _started_at(thread):
         return ""
 
 
-def list_threads(binary, offset=0, *, run=subprocess.run):
+def list_threads(binary, offset=0, *, run=subprocess.run, include_archived=False, strict=False):
     """One page, advancing by Amp's raw count even if rows overlap or are hidden."""
     argv = [binary, "threads", "list", "--json", "--limit", str(LIMIT)]
+    if include_archived:
+        argv.append("--include-archived")
     if offset:
         argv.extend(["--offset", str(offset)])
     try:
         # A signed-out Amp waits for a browser sign-in, hence no stdin and a timeout.
         done = run(argv, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+        if include_archived and done.returncode and re.search(
+                r"(unknown|unrecognized|unexpected|invalid).+include-archived", done.stderr or "", re.I):
+            raise NotListed("This version of Amp cannot check archives.")
         rows = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        rows = None
+    except subprocess.TimeoutExpired:
+        raise ThreadsError("Amp timed out listing threads. Try again.") from None
+    except (OSError, subprocess.SubprocessError):
+        raise ThreadsError("Could not reach Amp. Check your connection.") from None
+    except (ValueError, RecursionError):
+        raise ThreadsError("Amp returned an unreadable thread list. Try again.") from None
     if not isinstance(rows, list):
-        raise ThreadsError("Amp did not list your threads. Orc will ask again shortly.")
+        raise ThreadsError("Amp did not list your threads. Check your connection. Orc will try again.")
     unique = {}
     for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]:
-            unique.setdefault(row["id"], row)
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
+            if strict:
+                raise ThreadsError("Amp returned an unreadable thread list. Try again.")
+            continue
+        unique.setdefault(row["id"], row)
     if rows and not unique:
         raise ThreadsError("Amp returned an unreadable thread list. Try again.")
     return unique, offset + len(rows) if len(rows) >= LIMIT else None
@@ -139,8 +159,9 @@ def cards(rows, home):
 
 def bounded_command(argv, *, prompt=None, limit=16 * 1024 * 1024):
     """Read an export in memory. Stop a signed-out CLI or an oversized response."""
-    with subprocess.Popen(argv, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            argv, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=errors) as proc:
         timer = threading.Timer(TIMEOUT_SECONDS, proc.kill)
         timer.start()
         try:
@@ -149,6 +170,13 @@ def bounded_command(argv, *, prompt=None, limit=16 * 1024 * 1024):
                     proc.stdin.write(prompt.encode())
             data = proc.stdout.read(limit + 1)
             if len(data) > limit or proc.wait() != 0:
+                errors.seek(0)
+                detail = errors.read(4096)
+                if re.search(rb"429|rate limit|per hour", detail, re.I):
+                    raise Throttled()
+                if argv[1:3] == ["threads", "export"] and (proc.returncode == -9 or re.search(
+                        rb"offline|network|timed? ?out|failed to fetch|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN", detail, re.I)):
+                    raise ConnectionError()
                 raise ValueError("Amp command failed")
             return data.decode()
         finally:
@@ -162,7 +190,9 @@ def _export(binary, thread, command):
         data = json.loads(command([binary, "threads", "export", thread]))
         if not isinstance(data, dict) or data.get("id") != thread or not isinstance(data.get("messages"), list):
             raise ValueError()
-    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+    except (OSError, subprocess.SubprocessError):
+        raise ThreadsError("Could not reach Amp. Check your connection.") from None
+    except (ValueError, RecursionError):
         raise ThreadsError("Amp could not open this conversation. Check access in Amp.") from None
     return data
 
@@ -231,11 +261,16 @@ def _line(text):
     return text if len(text) <= NEWS_LENGTH else text[:NEWS_LENGTH - 1].rstrip() + "…"
 
 
-def _turn(data):
+def _turn(thread, data):
     """How the thread stands, and how far it had got by then. Amp can ask for
     approval or fail twice in the same words, but never without a new message."""
     turn = sum(isinstance(m, dict) and m.get("role") in ("user", "assistant") for m in data["messages"])
-    return {**_standing(data), "turn": turn}
+    work = {**_standing(data), "turn": turn}
+    if work["state"] in ("replied", "ready") and _remote(data):
+        # Bind both the list and chat to the actual answer, including a hidden report.
+        answer = [thread, data["meta"]["executorType"], len(data["messages"]), data["messages"][-1]]
+        work["finishId"] = hashlib.sha256(json.dumps(answer, sort_keys=True).encode()).hexdigest()
+    return work
 
 
 def _standing(data):
@@ -261,6 +296,8 @@ def _standing(data):
     label = label.strip() if isinstance(label, str) else ""
     waiting = status.get("waitingOnInput", tool.get("waiting_on_input")) is True
     work = amp_report.work(messages)
+    if waiting:
+        work = {"state": "waiting"}
     if not waiting and (state in ("working", "running", "tool_use", "running_tools", "streaming", "thinking")
                         or not state and work["state"] == "working"):
         phase = re.match(r"(merging|deploying)\b", label, re.I)
@@ -296,6 +333,8 @@ def summary(work, remote, capable):
     """What the run list and pop-ups say of a thread. Only a confirmed request
     counts as a question, never an inferred one."""
     result = {"state": work["state"], "turn": work["turn"]}
+    if work.get("finishId") and capable():
+        result["finishId"] = work["finishId"]
     if work.get("news") and not work.get("confirmed"):
         result["news"] = work["news"]
     if report := work.get("report"):
@@ -311,7 +350,8 @@ def summary(work, remote, capable):
 
 def state(binary, thread, command, capable):
     data = _export(binary, thread, command)
-    detail = summary(_turn(data), _remote(data), capable)
+    work = _turn(thread, data)
+    detail = summary(work, _remote(data), capable)
     # The sidebar already has this export. Look only at visible assistant
     # replies, newest first, and keep one result without reading any bytes.
     for message in reversed(data["messages"]):
@@ -357,6 +397,21 @@ def _media(message, text):
     return {"media": media, "images": images} if images else {"media": media}
 
 
+def return_status(binary, thread, command, origin):
+    """An assistant's PR link is a lookup hint only. Never follow a supplied URL."""
+    data = _export(binary, thread, command)
+    meta = data.get("meta")
+    last = data["messages"][-1] if data["messages"] else None
+    number = None
+    if origin and isinstance(last, dict) and last.get("role") == "assistant":
+        numbers = set(re.findall(re.escape(origin) + r"/pull/([1-9][0-9]{0,9})\b", _shown(last)[0], re.I))
+        if len(numbers) == 1:
+            number = int(numbers.pop())
+    archived = meta.get("archived") if isinstance(meta, dict) else None
+    return {"remote": _remote(data), "work": _turn(thread, data), "number": number,
+            "archived": archived if isinstance(archived, bool) else None}
+
+
 def conversation(binary, thread, command, *, history=True):
     """Only top-level text and media, the current question and its choices reach the viewer."""
     data = _export(binary, thread, command)
@@ -372,11 +427,7 @@ def conversation(binary, thread, command, *, history=True):
             messages.append({"id": str(message.get("messageId") or index), "role": message["role"], "text": text, **media})
     meta = data.get("meta") or {}
     executor = meta.get("executorType") if isinstance(meta, dict) else None
-    work = _turn(data)
-    if work["state"] in ("replied", "ready") and _remote(data):
-        # Bind actions to the actual final answer, including a report hidden from chat.
-        turn = [thread, executor, len(data["messages"]), data["messages"][-1]]
-        work["finishId"] = hashlib.sha256(json.dumps(turn, sort_keys=True).encode()).hexdigest()
+    work = _turn(thread, data)
     return {"messages": messages, "remote": _remote(data), "orb": executor == "sandbox", "work": work}
 
 

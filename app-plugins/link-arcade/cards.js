@@ -101,9 +101,9 @@ export function card(item, frame) {
   const image = still(item);
   const summary = words(item);
   const move = (step, text, glyph) => `<button type="button" class="la-icon" data-la="${step}" title="${text}" aria-label="${text}">${glyph}</button>`;
-  return `<article class="la-card" data-id="${item.id}" data-kind="${item.kind}" draggable="true">
+  return `<article class="la-card" data-id="${item.id}" data-kind="${item.kind}">
     <button type="button" class="la-open" data-la="open" aria-label="Open ${title}">
-      ${image}<span class="la-index"></span>
+      ${image}<span class="la-index" title="Drag to reorder"></span>
       <span class="la-desc"><span class="la-title">${title}</span>
         ${summary && (!image || !picture(item) && item.kind !== 'video') ? `<span class="la-summary">${esc(summary.slice(0, 500))}</span>` : ''}
       </span>

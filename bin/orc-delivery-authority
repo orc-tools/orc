@@ -143,6 +143,9 @@ def amp_commands(meta: dict, participants: list[dict]) -> list[dict]:
     in the run's branch. Each says whose claim it is and at which commit: none
     ran on this computer, nor again once a merge moved the branch on."""
     amp = meta.get("ampThread")
+    if amp and meta.get("openedByRun"):
+        # Remote command strings are never local proof or a reverify plan.
+        return []
     if not isinstance(amp, dict) or len(participants) != 1 or subprocess.run(
             ["git", "-C", participants[0]["repoPath"], "merge-base", "--is-ancestor", amp["head"],
              participants[0]["head"]], capture_output=True, check=False).returncode:
@@ -160,7 +163,8 @@ def open_project_checks(run_dir: Path, participants: list[dict], whens: tuple | 
     Write PR started has none: its checks belong to Amp."""
     import run_checks
 
-    if read_object(run_dir / "meta.json").get("ampThread"):
+    meta = read_object(run_dir / "meta.json")
+    if meta.get("ampThread") and not meta.get("openedByRun"):
         return []
     try:
         return run_checks.project_gaps(
@@ -297,6 +301,12 @@ def payload_from_input(run_dir: Path, supplied: dict[str, Any], *, collecting_re
     hands_on = supplied.get("handsOn")
     feedback = supplied.get("feedbackEvidence", [])
     validate_build_proof(build_proof, participants)
+    amp_fields = {}
+    if meta.get("ampThread") and meta.get("openedByRun"):
+        import run_checks
+        import linked_pr
+        amp_fields["ampReturn"] = linked_pr.amp_binding(meta["ampThread"])
+        run_checks.require_amp_integration(str(run_dir), meta, participants[0]["head"], meta.get("buildBaseCommit"))
     # before_ship replaces any supplied verdict before final validation.
     if not collecting_review:
         import blind_review
@@ -321,6 +331,7 @@ def payload_from_input(run_dir: Path, supplied: dict[str, Any], *, collecting_re
         "buildProof": build_proof,
         "handsOn": hands_on,
         "feedbackEvidence": feedback,
+        **amp_fields,
     }
 
 
@@ -342,6 +353,8 @@ def validate_payload(run_dir: Path, payload: Any) -> None:
         if comparable != expected:
             raise ValueError("delivery authority differs from derived live authority")
         return
+    if payload.get("ampReturn") != expected.get("ampReturn"):
+        raise ValueError("Amp changed after review. Open the returned run and press Re-verify before shipping.")
     if payload != expected:
         raise ValueError("delivery authority differs from derived live authority")
 
@@ -663,6 +676,13 @@ def gate_inputs(args, meta):
         ) from exc
     require_committed_worktrees(participants)
     require_project_checks(args.run_dir, participants)
+    meta = read_object(args.run_dir / "meta.json")
+    if meta.get("ampThread") and not meta.get("openedByRun") and meta["ampThread"].get("branch"):
+        import linked_pr
+        import merge_target
+        repo = participants[0]["repoPath"]
+        base = merge_target.chosen_branch(meta) or meta.get("defaultBranch") or "main"
+        linked_pr.verify_amp_pull(repo, meta, base)
     return participants, supplied
 
 
@@ -757,6 +777,15 @@ def checked_gate(args, *, manual):
         require_committed_worktrees(participants)
         require_project_checks(args.run_dir, participants)
         args.check_owner()
+        if meta.get("ampThread") and meta.get("openedByRun"):
+            import linked_pr
+            import merge_target
+            base = merge_target.chosen_branch(meta) or meta.get("defaultBranch") or "main"
+            linked_pr.refresh_amp_return(args.run_dir, meta, base, review=True)
+            if meta["ampThread"].get("prHead"):
+                linked_pr.verify_amp_pull(primary["repoPath"], meta, base)
+            if not manual and linked_pr.amp_manual(meta):
+                raise ValueError("Open manual Ship review to choose how to deliver this Amp work.")
         yield meta, participants, supplied
 
 

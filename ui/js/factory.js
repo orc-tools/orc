@@ -1072,7 +1072,7 @@ export function mountFactory(run, container) {
         <p role="status">The 3D map couldn’t open. <button type="button" data-factory-retry>Retry map</button></p>
         <div class="factory-list" role="group" aria-label="Agent list"></div>
       </div>
-      <p class="factory-stage-note" aria-hidden="true"><span class="status-spinner"></span>Opening the agents map…</p>
+      <p class="factory-stage-note late-wait" aria-hidden="true"><span class="status-spinner"></span>Opening the agents map…</p>
     </div>
     <div class="factory-roster" id="factory-roster" data-part="factory-roster" role="complementary" aria-label="Agents in this run"></div>
     <div class="swarm-side-host" id="swarm-side-host" data-swarm-side-host hidden></div>
@@ -1267,6 +1267,7 @@ function mountSwarmSideResizer(state, host, signal) {
 
   const observer = new ResizeObserver(() => syncWidth());
   observer.observe(state.root);
+  observer.observe(host);
   stackedQuery.addEventListener('change', () => {
     endDrag();
     syncWidth();
@@ -1297,9 +1298,12 @@ function factorySyncSwarm(state, crew) {
     state.root.classList.remove('is-swarm-resizing');
     host.replaceChildren();
   }
-  host.hidden = !show;
+  // Keep the board mounted while collapsed so its tab and draft survive.
+  const collapsed = state.root.hasAttribute('data-roster-hidden');
+  host.hidden = !show || collapsed;
   state.roster.hidden = show;
-  if (show || reserve) state.root.dataset.swarmLayout = 'true';
+  state.rosterToggle.setAttribute('aria-controls', show ? host.id : state.roster.id);
+  if (!collapsed && (show || reserve)) state.root.dataset.swarmLayout = 'true';
   else delete state.root.dataset.swarmLayout;
   if (!show || state.swarmPanel) return;
   const controller = new AbortController();
@@ -1775,6 +1779,7 @@ function factoryBindPointer(state) {
   };
   state.rosterToggle.addEventListener('click', () => {
     factoryShowRoster(state, state.root.hasAttribute('data-roster-hidden'), { persist: true });
+    factorySyncSwarm(state, state.crew);
   }, { signal });
   state.ticket.addEventListener('click', event => {
     if (event.target.closest('[data-factory-close]')) close(true);

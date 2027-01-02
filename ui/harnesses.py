@@ -49,7 +49,9 @@ def load(root, entry):
     directory, which differs for every revision. It is a package rooted at
     ``root``, so it imports its siblings relatively. Bytecode would make the
     registry refuse the package as local state."""
-    return app_plugins.cached_module("orc_harness_", root, entry)
+    module = app_plugins.cached_module("orc_harness_", root, entry)
+    # Packages sharing a transport can export an instance instead of module functions.
+    return getattr(module, "HARNESS", module)
 
 
 def builtin(agent):

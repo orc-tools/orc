@@ -3,6 +3,7 @@
 import { $, announce, dotHtml, downloadFile, esc, runs, runState, showMainView, toast } from './core.js';
 import { encodeFrames } from './media-export.js';
 import { reducedMotion } from './motion.js';
+import { usageSulkHtml } from './character-motion.js';
 import { SCENES } from './scene-poses.js';
 import { playingScene } from './page-scene.js';
 import { mountScene, playPrOpened, playYeet, recordScene } from './send-offs.js';
@@ -137,9 +138,9 @@ function buildGallery() {
         </div>`).join('')}
       </div>
     </div>`).join('');
-  const earlyResetHost = $('gallery-early-reset');
-  if (earlyResetHost) {
-    earlyResetHost.innerHTML = `
+  const usageHost = $('gallery-usage');
+  if (usageHost) {
+    usageHost.innerHTML = `
       <div class="gallery-scene-card">
         <div class="gallery-scene-stage gallery-early-reset-stage">
           <span class="gallery-scene-tag">Bonus reset</span>
@@ -152,9 +153,29 @@ function buildGallery() {
           </div>
           <button type="button" class="gallery-scene-play" id="gallery-early-reset-play" data-early-reset-play aria-label="Play Early usage reset celebration">${GALLERY_PLAY_ICON}<span>Play</span></button>
         </div>
+      </div>
+      <div class="gallery-scene-card">
+        <div class="gallery-scene-stage gallery-sulk-stage">
+          <span class="gallery-scene-tag">Limit reached</span>
+          ${usageSulkHtml()}
+        </div>
+        <div class="gallery-scene-body gallery-delivery-body">
+          <div>
+            <p class="gallery-scene-title">The last kick</p>
+            <p class="gallery-scene-when">Gary and Sheila sulk when you run out of usage.</p>
+          </div>
+          <button type="button" class="gallery-scene-play" data-sulk-play aria-label="Play The last kick">${GALLERY_PLAY_ICON}<span>Play</span></button>
+        </div>
       </div>`;
   }
   $('gallery-view').addEventListener('click', event => {
+    if (event.target.closest('[data-sulk-play]')) {
+      const img = usageHost.querySelector('.usage-sulk img');
+      img.classList.add('is-playing');
+      for (const animation of img.getAnimations()) animation.currentTime = 0;
+      img.onanimationend = () => img.classList.remove('is-playing');
+      return;
+    }
     if (event.target.closest('[data-early-reset-play]')) {
       playEarlyResetCelebration(SAMPLE_EARLY_RESET, { force: true });
       return;

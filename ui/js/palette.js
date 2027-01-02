@@ -12,7 +12,7 @@ import { showProjectPreview, showRunPicture } from './project-preview.js';
 import { openQueueModeModal } from './queue-mode-modal.js';
 import { STATUS_VALUES, forkIntoComposer } from './control.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
-import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, esc, fileUrl, isOtherComputerWindow, isReadOnlyRun, isShipReady, powerMode, relativeStamp, runs, previewThemeMode, setFocusRunDestination, setPowerMode, setThemeMode, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
+import { $, CHAT_KEY, LINK_TYPE_LABELS, POWER_MODES, RUN_MODE_LABEL, announce, applyStatusPatch, copyWithToast, esc, fileUrl, isOtherComputerWindow, isReadOnlyRun, isShipReady, powerMode, relativeStamp, runs, previewThemeMode, setFocusRunDestination, setPowerMode, setThemeMode, showToast, syncOpenArtifactThemes, themeMode, toast, tabsFor } from './core.js';
 import { clearMergeQueue, openAddProject, openLinkPr, openNewProject, openQueueDialog, patchRun, postLinkAction, postOpenTerminal, postProjectScript, resumeId } from './dialogs.js';
 import { openNextForYou } from './next-for-you.js';
 import { askIconsOnScreen, earlierTitleText, groupedPlanBuild, openAdjacentRun, projectIconHtml, projectMonogramHtml, projectOrderKeys, queryRank, rememberSettle, runProject, runProjectPath, runSummary, selectProjectFilter } from './filters.js';
@@ -35,7 +35,7 @@ import { feedbackPoints, giveFeedback } from './feedback.js';
 import { reportChunkLoadError } from './chunk-load.js';
 import { logReviewAction } from './trace-sift.js';
 import { focusSettingsHeading } from './settings.js';
-import { launchLaptops, laptops, runLink, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode } from './linked-runs.js';
+import { launchLaptops, laptops, thisComputerPhrase, runLink, linkedSidebar, readLinkedGames, openLaptop, linkRunListMode, setLinkRunListMode } from './linked-runs.js';
 import { requestSettingsSpotlight, settingsProjectForPath } from './settings-state.js';
 import { syncInstructionsFromCommand } from './instructions.js';
 import { TICKET_STATUS_LABELS } from './tickets.js';
@@ -910,18 +910,18 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         body: JSON.stringify(body),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) return { ok: false, error: data.error || 'request failed' };
+      if (!response.ok) return { ok: false, error: data.error || 'Orc could not save it. Try again.' };
       return { ok: true, ticket: data };
     } catch (error) {
-      return { ok: false, error: 'orc-ui is not reachable' };
+      return { ok: false, error: 'Orc is not answering. Try again in a moment.' };
     }
   }
   async function submitTicketLink(run, ticket) {
     closePalette();
     const result = await postTicketAction('/api/tickets/' + encodeURIComponent(ticket.id),
       { runId: run.id });
-    if (!result.ok) return announce(`Not linked. ${result.error}`);
-    announce(`Linked to ${String(ticket.id || '').toUpperCase()}.`);
+    if (!result.ok) return toast('Not linked', { tone: 'error', kind: 'prose', description: result.error });
+    toast(`Linked to ${String(ticket.id || '').toUpperCase()}`, { tone: 'success' });
     reflectRunChange(run.id);
   }
   // Body and the run link in one request — the create endpoint runs the same
@@ -932,7 +932,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     // The run's own label is what the ticket is about; the identifier it gets
     // is the server's to hand out.
     const result = await postTicketAction('/api/tickets', { body: runLabel(run), runId: run.id });
-    if (!result.ok) return announce(`Ticket not created. ${result.error}`);
+    if (!result.ok) return toast('Ticket not created', { tone: 'error', kind: 'prose', description: result.error });
     announce('Ticket created and linked. Its note is on project home.');
     reflectRunChange(run.id);
     location.hash = 'tickets/' + encodeURIComponent(result.ticket.id);
@@ -943,9 +943,9 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   async function submitRunLink(runId, type, targetRunId) {
     closePalette();
     const result = await postLinkAction(runId, { op: 'add', type, targetRunId });
-    if (!result.ok) return announce(result.error);
+    if (!result.ok) return showToast(result.error);
     if (result.settled) rememberSettle(runId);
-    announce(result.settled ? 'Link added. The superseded run is settled.' : 'Link added.');
+    toast('Link added', { tone: 'success', kind: 'prose', description: result.settled ? 'The superseded run is settled.' : '' });
     try { await refresh({ force: true }); } catch {}
     reflectRunChange(runId);
   }
@@ -953,10 +953,10 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     return { label: 'Link run…', glyph: 'link', hint: 'Connect this run to another run or ticket', action: () => resetTier('link-type') };
   }
   function forkRunRow(run) {
-    return { label: 'Fork run…', glyph: 'branch', hint: 'Start a new conversation from this run', action: () => { closePalette(); forkIntoComposer(run.id); } };
+    return { label: 'Fork run…', glyph: 'branch', hint: 'Start a new run from this one', action: () => { closePalette(); forkIntoComposer(run.id); } };
   }
   const ARTIFACT_TAB_KEYS = ['plan.html', 'pr-body.md', 'recap/recap.html', 'present/present.html'];
-  // Clipboard rows share one shape: copy the value + announce, or render
+  // Clipboard rows share one shape: copy the value and say so, or render
   // disabled-with-reason while the run has no value yet (pre-plan runs have
   // no branch; imported runs may lack a recorded path).
   function copyRow(label, value, missingSub) {
@@ -965,8 +965,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       label, glyph: 'copy',
       action: () => {
         closePalette();
-        navigator.clipboard.writeText(value).then(
-          () => announce(`Copied ${label.slice(5)}`), () => announce('Copy failed'));
+        copyWithToast(value, `Copied ${label.slice(5)}`);
       },
     };
   }
@@ -1004,12 +1003,11 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         closePalette();
         try {
           const response = await fetch(fileUrl(run.id, 'inputs/start-prompt.txt'), { cache: 'no-store' });
+          if (response.status === 404) return showToast('No original prompt was saved for this run.');
           if (!response.ok) throw new Error('prompt unavailable');
-          const prompt = await response.text();
-          await navigator.clipboard.writeText(prompt);
-          announce('Copied prompt');
+          await copyWithToast(await response.text(), 'Copied prompt', '');
         } catch {
-          announce('Copy prompt failed');
+          showToast('Could not load the prompt. Try again.');
         }
       },
     };
@@ -1174,7 +1172,11 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     const scriptBlock = isReadOnlyRun(meta) ? 'run is read-only' : '';
     (Array.isArray(meta.projectScripts) ? meta.projectScripts : []).forEach(script => rows.push(scriptBlock
       ? { label: `Run script: ${script.name}`, disabled: true, sub: scriptBlock }
-      : { label: `Run script: ${script.name}`, track: 'Run script', sub: script.command, action: () => { closePalette(); postProjectScript(id, script); } }));
+      : { label: `Run script: ${script.name}`, track: 'Run script', sub: script.command, action: async () => {
+        closePalette();
+        const { error } = await postProjectScript(id, script);
+        if (error) showToast(error);
+      } }));
     return rows.map(row => ({ ...row, forRun: run }));
   }
   // <a download> as Settings' export does: a server error becomes a failed
@@ -1187,7 +1189,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     document.body.appendChild(a);
     a.click();
     a.remove();
-    announce('Backing up runs. The download starts once the zip is built.');
+    toast('Backing up runs', { kind: 'prose', description: 'The download starts once the zip is built.' });
   }
   function queueProjectRows(clear = false) {
     const projects = new Map();
@@ -1318,7 +1320,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     // Fast mode and effort belong to the new-conversation composer.
     const inComposer = (name, what, ...args) => () => {
       closePalette();
-      if (!entry(name)?.(...args)) toast(`${what} works in the new conversation composer`, { description: 'Open New conversation and try again' });
+      if (!entry(name)?.(...args)) toast(`${what} works in the New run box`, { description: 'Open New run and try again' });
     };
     const rows = [
       { label: 'Show or hide the terminal', shortcut: 'terminal', needs: 'orcToggleTerminal', keywords: ['terminal', 'shell', 'console'], action: call('orcToggleTerminal') },
@@ -1531,7 +1533,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         action: () => resetTier('project'),
       },
       {
-        label: 'Switch project…', glyph: 'projects', shortcut: 'switch-project', hint: 'Choose where to start a conversation',
+        label: 'Switch project…', glyph: 'projects', shortcut: 'switch-project', hint: 'Choose where to start a run',
         previewList: () => listPreview('Projects', knownProjects().filter(p => p.path).slice(0, 4).map(p => projectSample(p.path))),
         action: () => openSwitchProjectTier(),
       },
@@ -1539,7 +1541,13 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
     if (separateGameHosts().length || gameRuns().some(run => run.meta?.gameLaunches?.length)) cmds.push({
       label: 'Play or watch a game…', keywords: ['watch bot', 'scene'], action: openGamePicker,
     });
-    cmds.push({ label: 'New conversation', glyph: 'compose', shortcut: 'new-conversation', hint: 'Open the composer to start a run', action: () => { location.hash = 'new'; closePalette(); } });
+    cmds.push({
+      label: 'New run', glyph: 'compose', shortcut: 'new-conversation', hint: 'Open the composer to start a run',
+      // Its name before the sidebar's button became New run: people still type
+      // it, and the usage history is kept under it.
+      keywords: ['new conversation'], track: 'New conversation',
+      action: () => { location.hash = 'new'; closePalette(); },
+    });
     cmds.push({ label: 'Open merge queue', glyph: 'queue', hint: 'See which branches are waiting to merge', previewList: queuePreview, action: () => openQueueCommand() });
     cmds.push({ label: 'Clear merge queue', searchOnly: true, glyph: 'clear', hint: 'Remove queued merges for a project', previewList: queuePreview, action: () => openQueueCommand(true) });
     cmds.push({ ...openGithubRow(), glyph: 'branch' });
@@ -2071,7 +2079,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
         cancelProjectPreview = showRunPicture(preview, row, previewAction(option, row.added ? 'Show favourite' : 'Add favourite'));
       } else if (tier === 'switch-project' && row?.path) {
         const action = previewAction(option, row.currentHome ? 'Close' : 'Switch project');
-        cancelProjectPreview = showProjectPreview(preview, row, action, projectPreviews);
+        cancelProjectPreview = showProjectPreview(preview, row, action, projectPreviews, openGeneration);
       } else {
         preview.innerHTML = row ? selectionPreview(row, option) : '';
       }
@@ -2355,7 +2363,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
 
   function githubAction(repo, computer) {
-    const name = computer?.name || 'this computer';
+    const name = computer?.name || thisComputerPhrase();
     const remote = computer && !computer.current;
     const catalog = remote && launchCatalogState(computer.id);
     const projects = remote ? catalog?.rows : ncProjects();
@@ -2887,7 +2895,7 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
       && groups[0]?.rows.find(row => !row.disabled)?.optionKey !== rows.find(row => !row.disabled)?.optionKey;
     const selectFirstRun = tier === 'runs' && (resetSelection || !rows.some(row => row.run));
     const resetOptions = resetSelection || (!projectSelectionMoved && (exactArrived || newestArrived));
-    if (resetOptions) combo.options = [];
+    if (resetOptions && combo.options.length) combo.options = [];
     // A Back row is an escape hatch, not the thing Enter should do — the
     // element makes the first enabled option active, so Back sorts last.
     rows = groups.flatMap(g => g.rows).sort((a, b) => (a.back ? 1 : 0) - (b.back ? 1 : 0));
@@ -3001,7 +3009,6 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   }
   function resetTier(next, initialQuery = '') {
     clearProjectPreview();
-    projectPreviews.clear();
     if (next === floorTier) parents.length = 0;
     dialog.toggleAttribute('checkout', next === 'checkout');
     if (combo.input) combo.input.readOnly = next === 'checkout';
@@ -3088,7 +3095,6 @@ export function installCommandPalette({ loadSwitchProjects, showPaletteSearch, r
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     clearProjectPreview();
-    projectPreviews.clear();
     clearTimeout(repoTimer);
     repoSearch = null;
     if (tier === 'checkout' || tier === 'switch-project') {

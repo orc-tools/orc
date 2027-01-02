@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check and ask about Orc runs, and control local runs when the user plainly asks in Chat.
+"""Check, ask about and control Orc runs when the user plainly asks in Chat.
 
     orc-run machines [--json]
     orc-run list [--machine <id|other>] [--project <name>] [--status <status>] [--phase <phase>]
@@ -28,6 +28,15 @@
     orc-run prioritise <run-id> [--run-id <caller>]
     orc-run start <run-id> [--run-id <caller>]
 
+Name a run on a linked computer as @computer:run-id, or pass --machine <id>
+with plain run IDs. IDs come from `orc-run machines`. A plain run ID on its own
+is always a run on this computer. A chat can control the runs it opened on a
+linked computer, and the builds of plans it opened there, with every action
+except ship-pr and ship-when-done. That computer decides with its own checks,
+and its refusal comes back in its own words. merge says a run is queued; this
+chat hears when it merges or stops. When a reply is lost, run the same command
+again: Orc asks what became of the first one and never does it twice.
+
 A plan run may name itself in skip-step and unskip-step: its queued steps have
 no run of their own to act on. A run may also name itself in cancel when the
 user explicitly asks in Chat to cancel it.
@@ -48,6 +57,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
 import orc_client  # noqa: E402
+import project_settings  # noqa: E402
 import run_dir_args  # noqa: E402
 import run_control  # noqa: E402
 
@@ -95,29 +105,34 @@ def cmd_machines(args):
         print("%-16s  %-8s  %s" % (row["id"], state, row["name"]))
 
 
-def inspect_run(args):
-    fields = run_control.inspection_fields(args)
+def live_proof():
+    """What shows Orc that a chat's live turn runs this command."""
     proof = os.environ.get("ORC_RUN_INSPECTION")
     thread = os.environ.get("CODEX_THREAD_ID") if not proof and not os.environ.get("ORC_RUN_ID") else None
+    return proof, thread
+
+
+def live_caller(args):
+    proof, thread = live_proof()
+    if thread:
+        return resolve_caller(args) if args.run_id or args.run_dir else None, {"thread": thread, "pid": os.getpid()}
+    return resolve_caller(args), {"proof": proof, "pid": os.getpid()}
+
+
+def inspect_run(args):
+    fields = run_control.inspection_fields(args)
     local_show = args.command == "show" and args.machine is None
     if local_show:
         summary = "/api/run-control/runs/" + urllib.parse.quote(fields["runId"], safe="")
-        if not (proof or thread):
+        if not any(live_proof()):
             return call(summary)
     if args.command == "list" and args.machine is None:
         path = "/api/run-control/runs"
         if fields:
             path += "?" + urllib.parse.urlencode({k: "1" if v is True else v for k, v in fields.items()})
         return call(path)
-    if thread:
-        auth = {"thread": thread, "pid": os.getpid()}
-        caller = resolve_caller(args) if args.run_id or args.run_dir else None
-    else:
-        auth = {"proof": proof, "pid": os.getpid()}
-        caller = resolve_caller(args)
-    payload = {"callerRunId": caller, "kind": args.command, **auth, **fields}
-    if getattr(args, "machine", None) is not None:
-        payload["machine"] = args.machine
+    caller, auth = live_caller(args)
+    payload = {"callerRunId": caller, **auth, **run_control.request_fields(args)}
     try:
         reply = orc_client.ask("/api/run-control/inspect", payload, timeout=120)
     except ValueError as exc:
@@ -175,8 +190,16 @@ def cmd_show(args):
     elif auto.get("enabled"):
         state = "blocked; check the run's Ship details" if auto.get("blocked") else "on"
         print("  Ship when done: %s (%s)" % (state, auto.get("action") or reply.get("shipAction") or "project action"))
-    if reply.get("machine"):
-        print("  Read-only here. Use Ship on the owning computer.")
+    amp = reply.get("ampReturn") or {}
+    if amp.get("head"):
+        remote = amp.get("remote") or {}
+        print("  Last verified Amp commit %s" % amp["head"][:8])
+        if amp.get("unlisted"):
+            print("  Amp no longer lists this thread. Orc could not check later work.")
+        if remote.get("branchHead"):
+            print("  Remote branch %s at %s" % (amp["branch"], remote["branchHead"][:8]))
+        if remote.get("url"):
+            print("  %s (%s at %s)" % (remote["url"], remote["state"], remote["prHead"][:8]))
     cand = reply.get("mergeCandidate") or {}
     if cand:
         if cand.get("eligible"):
@@ -200,19 +223,28 @@ def cmd_show(args):
         print("  Open questions unavailable until Orc finishes reading the log. Run show again.")
     for question in reply.get("questions") or []:
         print("  waiting for: " + question)
-    if not reply.get("machine"):
-        print("  link: " + orc_client.link(reply["runId"]))
+    machine = reply.get("machine")
+    if reply.get("kind") == "amp":
+        print("  link: " + reply["url"])
+        return
+    print("  link: " + orc_client.link("@%s:%s" % (machine["id"], reply["runId"]) if machine else reply["runId"]))
 
 
-def run_action(args, action, payload):
-    caller = resolve_caller(args)
-    body = {"callerRunId": caller, "action": action, **payload}
-    reply = call("/api/run-control/action", body)
+def run_action(args):
+    fields = run_control.request_fields(args)
+    if args.machine:
+        caller, auth = live_caller(args)
+        try:
+            reply = orc_client.ask("/api/run-control/control", {"callerRunId": caller, **auth, **fields}, timeout=150)
+        except ValueError as exc:
+            raise SystemExit("%s: %s" % (TOOL, exc)) from None
+    else:
+        reply = call("/api/run-control/action", {"callerRunId": resolve_caller(args), **fields})
     if args.json:
         print(json.dumps(reply, indent=2))
-        return reply
+        return
     receipt = reply.get("action") or {}
-    line = receipt.get("line") or ("Done: %s" % action)
+    line = receipt.get("line") or ("Done: %s" % args.command)
     if receipt.get("detail"):
         line += " (%s)" % receipt["detail"]
     print(line)
@@ -221,140 +253,22 @@ def run_action(args, action, payload):
         if res.get("queued"):
             pos = res.get("position")
             note = "conflict — Orc will wake to resolve" if res.get("conflictsWithMain") else (res.get("state") or "queued")
-            print("  %s: queued%s (%s)" % (rid, " #%s" % pos if pos else "", note))
+            pushes = ", then pushes" if res.get("shipAction") in project_settings.PUSH_SHIP_ACTIONS else ""
+            print("  %s: queued%s (%s)%s" % (rid, " #%s" % pos if pos else "", note, pushes))
         else:
             print("  %s: skipped (%s)" % (rid, res.get("error") or "refused"))
     for tid in receipt.get("targetRunIds") or []:
         print("  " + orc_client.link(tid))
-    return reply
-
-
-def _add_caller_flags(sub):
-    run_dir_args.add_arguments(sub)
-    sub.add_argument("--json", action="store_true", help="print JSON output")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog=TOOL, description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-
     for sub, handler in zip(run_control.inspection_commands(commands), (cmd_machines, cmd_list, cmd_show, cmd_ask)):
         sub.set_defaults(handler=handler)
-
-    p_merge = commands.add_parser("merge", help="queue one or more runs to merge in order")
-    p_merge.add_argument("targets", nargs="+", metavar="run-id")
-    p_merge.add_argument("--branch", dest="merge_branch", help="target branch for a single merge")
-    _add_caller_flags(p_merge)
-    p_merge.set_defaults(handler=lambda a: run_action(a, "merge", {
-        "targetRunIds": a.targets,
-        **({"mergeBranch": a.merge_branch} if a.merge_branch else {}),
-    }))
-
-    for cmd, helptext in (
-        ("dequeue", "remove a run from the merge queue"),
-        ("retry-merge", "retry merge queue recovery for a run"),
-        ("resolve-merge", "start early conflict resolution for a queued run"),
-        ("restore", "restore a cancelled run"),
-        ("settle", "settle a run on the sidebar"),
-        ("unsettle", "move a settled run back to active"),
-        ("pause", "pause a run"),
-        ("pause-until-idle", "pause a run once its current turn finishes"),
-        ("resume", "resume a paused run"),
-        ("prioritise", "move a run to the front of Queue mode"),
-        ("start", "start a Queue-mode paused run now"),
-    ):
-        sub = commands.add_parser(cmd, help=helptext)
-        sub.add_argument("target", metavar="run-id")
-        _add_caller_flags(sub)
-        sub.set_defaults(handler=lambda a, action=cmd: run_action(a, action, {"targetRunId": a.target}))
-
-    p_pr = commands.add_parser("ship-pr", help="open or push a PR for a run at its Ship gate")
-    p_pr.add_argument("target", metavar="run-id")
-    p_pr.add_argument("--action", dest="pr_action", choices=("pr", "pr-push"))
-    _add_caller_flags(p_pr)
-    p_pr.set_defaults(handler=lambda a: run_action(a, "ship-pr", {
-        "targetRunId": a.target,
-        **({"prAction": a.pr_action} if a.pr_action else {}),
-    }))
-
-    p_swd = commands.add_parser("ship-when-done", help="turn Ship when done on or off for a run")
-    p_swd.add_argument("state", choices=("on", "off"))
-    p_swd.add_argument("target", metavar="run-id")
-    _add_caller_flags(p_swd)
-    p_swd.set_defaults(handler=lambda a: run_action(a, "ship-when-done", {
-        "targetRunId": a.target,
-        "enabled": a.state == "on",
-    }))
-
-    p_plan = commands.add_parser("start-plan", help="start a completed plan (whole, step, or split)")
-    p_plan.add_argument("target", metavar="run-id")
-    grp = p_plan.add_mutually_exclusive_group()
-    grp.add_argument("--step", type=int)
-    grp.add_argument("--each", action="store_true")
-    p_plan.add_argument("--now", action="store_true")
-    _add_caller_flags(p_plan)
-    p_plan.set_defaults(handler=lambda a: run_action(a, "start-plan", {
-        "targetRunId": a.target,
-        **({"step": a.step} if a.step is not None else {}),
-        **({"each": True} if a.each else {}),
-        **({"now": True} if a.now else {}),
-    }))
-
-    for cmd, helptext in (
-        ("skip-step", "skip a step of a started plan that has not opened, so no run opens for it"),
-        ("unskip-step", "bring a skipped step back"),
-    ):
-        p_skip = commands.add_parser(cmd, help=helptext)
-        p_skip.add_argument("target", metavar="plan-run-id")
-        p_skip.add_argument("--step", type=int, required=True)
-        if cmd == "skip-step":
-            p_skip.add_argument("--group", action="store_true",
-                                help="also skip the steps that share this step's run")
-        _add_caller_flags(p_skip)
-        p_skip.set_defaults(handler=lambda a, action=cmd: run_action(a, action, {
-            "targetRunId": a.target,
-            "step": a.step,
-            **({"group": True} if getattr(a, "group", False) else {}),
-        }))
-
-    p_cancel = commands.add_parser("cancel", help="cancel a run")
-    p_cancel.add_argument("target", metavar="run-id")
-    p_cancel.add_argument("--reason", default="")
-    _add_caller_flags(p_cancel)
-    p_cancel.set_defaults(handler=lambda a: run_action(a, "cancel", {
-        "targetRunId": a.target,
-        **({"reason": a.reason} if a.reason else {}),
-    }))
-
-    p_send = commands.add_parser("send", help="send a chat message to another run")
-    p_send.add_argument("target", metavar="run-id")
-    p_send.add_argument("text")
-    _add_caller_flags(p_send)
-    p_send.set_defaults(handler=lambda a: run_action(a, "send", {
-        "targetRunId": a.target,
-        "text": a.text,
-    }))
-
-    p_stop = commands.add_parser("stop", help="stop a run's active turn")
-    p_stop.add_argument("target", metavar="run-id")
-    p_stop.add_argument("--background-only", action="store_true")
-    _add_caller_flags(p_stop)
-    p_stop.set_defaults(handler=lambda a: run_action(a, "stop", {
-        "targetRunId": a.target,
-        **({"backgroundOnly": True} if a.background_only else {}),
-    }))
-
-    p_unstick = commands.add_parser("unstick", help="continue or restart a stalled headless run")
-    p_unstick.add_argument("target", metavar="run-id")
-    p_unstick.add_argument("--mode", choices=("auto", "continue", "fresh_session"), default="auto")
-    _add_caller_flags(p_unstick)
-    p_unstick.set_defaults(handler=lambda a: run_action(a, "unstick", {
-        "targetRunId": a.target,
-        "mode": a.mode,
-    }))
-
-    args = parser.parse_args(argv)
-    args.handler(args)
+    run_control.control_commands(commands)
+    args = run_control.parse_command(parser, argv)
+    getattr(args, "handler", run_action)(args)
 
 
 if __name__ == "__main__":

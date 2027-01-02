@@ -132,14 +132,8 @@ def prompt(request: Request, *, server: str = "", instructions: str | None = Non
 def parse_reply(text: str, request: Request) -> dict:
     """The arguments in the model's reply: the first JSON object in it, cut
     to what the item declares when its schema allows nothing else."""
-    text = (text or "")[:REPLY_LIMIT]
-    text = re.sub(r"^\s*```[A-Za-z]*\s*|\s*```\s*$", "", text.strip())
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        value = json.loads(text[start:end + 1]) if 0 <= start < end else None
-    except ValueError:
-        value = None
-    if not isinstance(value, dict):
+    value = quick_claude.object_in((text or "")[:REPLY_LIMIT])
+    if value is None:
         raise SuggestError("The suggestion was not a JSON object of arguments. Try again.")
     declared = request.declared()
     closed = request.kind == "prompts" or (

@@ -1,0 +1,12 @@
+{
+  "module": "pg8000",
+  "wheel": "pg8000-1.31.8-py3-none-any.whl",
+  "wheelSha256": "81835b63d39f84a4b8aa8b2f1ae512c25cbc167f9dc361daf9755f7fb8e66a21",
+  "requires": [
+    "dateutil",
+    "scramp"
+  ],
+  "bytes": 56873,
+  "sha256": "fe3a415ce7e40de4ebdf6945df9f46216422ff03e06fe4bacbbc393f0aa03000",
+  "licenseSha256": "dd2bc68df6706d44bd53ddd0472f58be3463d9ead4e02150f10429c3efdc8c46"
+}

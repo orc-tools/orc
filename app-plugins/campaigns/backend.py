@@ -6,13 +6,13 @@ import functools
 import json
 import os
 import re
-import shutil
 import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import connect_files
+import orc_crypto
 import model_defaults
 import model_upgrades
 import project_settings
@@ -64,7 +64,7 @@ class Service:
         self.store = campaign_store.Store(
             self.config_dir,
             functools.partial(model_defaults.default, "claude"),
-            encryption_key=self._encryption_key,
+            encryption_key=context.get("encryption_key"),
         )
         self.scheduler = campaign_engine.Scheduler(
             self.store,
@@ -99,7 +99,8 @@ class Service:
     def sync(self, client, state, base_dir):
         home = Path(self.context.get("home") or Path.home()).resolve()
         home_str = str(home)
-        key = self._encryption_key()
+        key = client.key
+        trash = connect_files.SyncTrash(self.store.root)
 
         def to_portable(path_str: str) -> str:
             if not isinstance(path_str, str):
@@ -159,27 +160,29 @@ class Service:
                 if data is None:
                     return None
                 return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-            return campaign_store._read_text(target, key=key).encode("utf-8")
+            raw, _ = orc_crypto.read_maybe_encrypted_bytes(target, campaign_store.FILE_DOMAIN, key)
+            raw.decode("utf-8")  # Never sync replacement characters for a damaged document.
+            return raw
 
         def write_local(rel: str, raw: bytes):
             parts = rel.split("/")
             if len(parts) < 2 or not campaign_store.SLUG_RE.fullmatch(parts[0]):
-                return
+                return False
             if len(parts) == 3 and parts[1] == campaign_store.DIAGRAMS_DIR:
                 if not campaign_store.DIAGRAM_RE.fullmatch(parts[2]):
-                    return
+                    return False
             elif len(parts) != 2 or parts[1] not in (
                 campaign_store.CAMPAIGN_JSON, campaign_store.CONTEXT_MD,
                 campaign_store.DECISIONS_MD, campaign_store.AUTOMATIONS_JSON, campaign_store.CHAT_JSON,
                 board.BOARD
             ):
-                return
+                return False
             target = self.store.root.joinpath(*parts)
             if parts[1] == campaign_store.CAMPAIGN_JSON and len(parts) == 2:
                 try:
                     data = json.loads(raw.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
-                    return
+                    return False
                 if isinstance(data, dict) and isinstance(data.get("repos"), list):
                     data["repos"] = [from_portable(r) for r in data["repos"]]
                 campaign_store._write_json(target, data, key=key)
@@ -188,27 +191,22 @@ class Service:
                 try:
                     data = json.loads(raw.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
-                    return
+                    return False
                 campaign_store._write_json(target, data, key=key)
                 return
             campaign_store._write_atomic(target, raw, key=key)
 
         def delete_local(rel: str):
-            parts = rel.split("/")
-            if len(parts) < 2 or not campaign_store.SLUG_RE.fullmatch(parts[0]):
-                return
-            target = self.store.root.joinpath(*parts)
-            with contextlib.suppress(OSError):
-                if target.is_file():
-                    target.unlink()
-            folder = self.store.root / parts[0]
-            if folder.is_dir() and not (folder / campaign_store.CAMPAIGN_JSON).exists():
-                with contextlib.suppress(OSError):
-                    shutil.rmtree(folder)
+            if rel.partition("/")[2] == campaign_store.CAMPAIGN_JSON:
+                trash.move_item(rel)
+            else:
+                trash.move(rel)
 
         return connect_files.sync_file_tree(
             client,
             list_local=list_local,
+            local_root=self.store.root,
+            marker=campaign_store.CAMPAIGN_JSON,
             read_local=read_local,
             write_local=write_local,
             delete_local=delete_local,
@@ -256,10 +254,13 @@ class Service:
             rows.append({"path": key, "name": name})
         return rows
 
-    def rows(self) -> list[dict]:
-        """Every project, with the names Settings gives its repos and how it looks."""
-        names = {features.real(row["path"]): row["name"] for row in self.project_rows()}
-        rows = self.store.list(self._runs_path())
+    def rows(self, records=None) -> list[dict]:
+        """All projects, or just the records a vault needs, with repo names and appearance."""
+        runs = self._runs_path()
+        rows = self.store.list(runs) if records is None else list(self.store.counted(records, runs).values())
+        names = {}
+        if any(row.get("repos") for row in rows):
+            names = {features.real(row["path"]): row["name"] for row in self.project_rows()}
         for row in rows:
             row["repoNames"] = [names.get(features.real(repo)) or Path(repo).name for repo in row.get("repos") or []]
             row.update(self.pages.shown(row["slug"]))

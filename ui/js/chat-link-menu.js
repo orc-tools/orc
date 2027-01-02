@@ -2,7 +2,7 @@
 // where to open it. Web links use the browser's own context menu.
 
 import { revealDiffPanel } from './panel-navigation.js';
-import { $, esc, showToast, toast } from './core.js';
+import { $, copyWithToast, esc, showToast } from './core.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileActions, filesPanelAvailable, runFileAction, openRunFile } from './files-panel.js';
 import { linkLines, openOnGithub } from './file-links.js';
@@ -73,12 +73,9 @@ linkMenu.addEventListener('click', event => {
   if (index === undefined) return;
   const row = linkMenuTarget?.rows[index];
   if (!row) return;
-  // WebKit only allows a clipboard write that starts inside the click itself
-  const copied = row.copy && navigator.clipboard.writeText(row.copy);
+  if (row.copy) copyWithToast(row.copy, row.copied);
   closeLinkMenu({ refocus: true });
-  if (copied) copied.then(() => toast(row.copied, { tone: 'success', description: row.copy }),
-    () => toast('Copy failed', { tone: 'error' }));
-  else new Promise(resolve => resolve(row.run())).catch(error => showToast(error.message));
+  if (!row.copy) new Promise(resolve => resolve(row.run())).catch(error => showToast(error.message));
 });
 
 bindContextMenu(linkMenu, closeLinkMenu);

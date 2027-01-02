@@ -262,7 +262,8 @@ class Service:
 
     def sync(self, client, state, base_dir):
         root = self.root()
-        key = self._key()
+        key = client.key
+        trash = connect_files.SyncTrash(root)
 
         def list_local():
             found = []
@@ -300,7 +301,7 @@ class Service:
             if rel.startswith("images/"):
                 name = rel[len("images/"):]
                 if not name or name != os.path.basename(name) or name.startswith("."):
-                    return
+                    return False
                 img_dir = self.ticket_image_dir(create=True)
                 full = os.path.join(img_dir, name)
                 fd, tmp = tempfile.mkstemp(dir=img_dir, prefix=".img-", suffix=".tmp")
@@ -317,10 +318,10 @@ class Service:
                     raise
                 return
             if not rel.endswith(".md"):
-                return
+                return False
             full = self.ticket_path(rel[:-3])
             if not full:
-                return
+                return False
             os.makedirs(root, mode=0o700, exist_ok=True)
             orc_crypto.write_maybe_encrypted_bytes(full, data, TICKET_DOMAIN, key)
 
@@ -331,13 +332,15 @@ class Service:
                 full = self.ticket_path(rel[:-3])
             else:
                 full = None
-            if full:
-                with contextlib.suppress(OSError):
-                    os.unlink(full)
+            if not full:
+                return False
+            trash.move(rel)
 
         changed = connect_files.sync_file_tree(
             client,
             list_local=list_local,
+            local_root=root,
+            nested=("images",),
             read_local=read_local,
             write_local=write_local,
             delete_local=delete_local,

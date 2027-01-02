@@ -1,6 +1,12 @@
 /* The Design tab (design-tab.js) and its canvases (design-bench.js), which the
    QA browser also docks beside the running app. The list scrolls and the
    canvases move on their own, as QA's list and step do. */
+
+/* With a design to show it takes the whole window, as the QA browser does
+   (design-window.js). What says Orc is offline or out of date stays above it. */
+:root[data-design-open] main { padding: 0; }
+:root[data-design-open] main > :is(#shell-nav, #head, #tabbar, #version-banner, #release-update, #restore-sessions, #run-terminal),
+:root[data-design-open] #content-shell > :is(#pending-q, #answer-card, #content-find) { display: none !important; }
 #content:has(> .plugin-main-tab > .fd) { display: flex; padding: 0; overflow: hidden; }
 #content-shell:has(> #content > .plugin-main-tab > .fd) { display: flex; flex-direction: column; overflow: hidden; }
 #content-shell:has(> #content > .plugin-main-tab > .fd) > #content { flex: 1; min-height: 0; height: auto; }
@@ -12,9 +18,11 @@
      daylight blue, red and green in every theme, and a number has the same
      colour in the list as on the picture. */
   --on-design: #2d6983; --off-design: #b83f50; --good-design: #46702c; --on-design-text: #fff;
-  display: grid; grid-template-columns: clamp(292px, 25%, 340px) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0;
+  display: grid; grid-template: auto auto minmax(0, 1fr) / clamp(292px, 25%, 340px) minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0;
   background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums;
 }
+.fd.is-quiet { grid-template-columns: 0 minmax(0, 1fr); }
+.fd.is-quiet .fd-rail { display: none; }
 .fd [hidden] { display: none; }
 .fd :is(h2, h3, p, ul) { margin: 0; }
 .fd ul { padding: 0; list-style: none; }
@@ -31,23 +39,34 @@
 .fd .fd-link[aria-disabled="true"] { color: var(--muted-strong); text-decoration: none; cursor: default; }
 .fd-error { color: var(--red-text); font-size: 13px; }
 
+/* ---------- the bar over both sides ---------- */
+.fd-head { grid-area: 1 / 1 / auto / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; box-sizing: border-box; min-height: 54px; padding: 8px 18px 8px 14px; border-bottom: 1px solid var(--border); }
+.fd .fd-back { display: flex; align-items: center; gap: 4px; padding: 5px 8px 5px 4px; border-radius: 6px; font-size: 13px; line-height: 20px; color: var(--accent-text); }
+.fd .fd-back:hover { color: var(--heading); }
+.fd-name { min-width: 0; }
+.fd-name h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.4; font-weight: 600; color: var(--heading); }
+.fd .fd-count { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; border-radius: 6px; font-size: 13px; line-height: 20px; }
+.fd .fd-count:hover, .fd .fd-count[aria-expanded="true"] { background: color-mix(in srgb, var(--chip) 60%, transparent); }
+.fd-count svg { flex: none; transition: transform 140ms; }
+.fd-count[aria-expanded="true"] svg { transform: rotate(180deg); }
+.fd .fd-claude .status-spinner { margin-right: 6px; }
+.fd-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+
 /* ---------- the list ---------- */
-.fd-rail { display: flex; flex-direction: column; min-height: 0; overflow: hidden; overflow-wrap: anywhere; border-right: 1px solid var(--border); background: var(--panel); }
-.fd-top { padding: 18px 20px 10px; }
+.fd-rail { grid-area: 3 / 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; overflow-wrap: anywhere; border-right: 1px solid var(--border); background: var(--panel); }
+.fd-top { padding: 14px 20px 10px; font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
 .fd-lists { flex: 1; min-height: 0; padding: 0 12px 16px; overflow: auto; }
 .fd-foot { padding: 10px 20px 12px; border-top: 1px solid var(--line); }
 .fd-foot orc-button { display: block; }
 .fd-foot orc-button::part(button) { width: 100%; justify-content: center; }
-.fd-rail h2 { font-size: 15px; line-height: 1.4; font-weight: 600; color: var(--heading); }
 .fd-rail h3 { display: flex; justify-content: space-between; margin: 14px 8px 4px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; font-weight: 600; color: var(--muted-strong); }
 .fd-lists:focus { outline: 0; }
 .fd-rail h3 span { font-size: 12px; font-weight: 400; }
 .fd .fd-fold { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; font-weight: 600; }
 .fd-fold svg { margin-left: auto; transition: transform 140ms; }
 .fd-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
-.fd-verdict { margin-top: 2px !important; font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
+.fd-verdict { font-size: 13px; line-height: 1.55; color: var(--muted-strong); }
 .fd-verdict b { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 1.5; font-weight: 600; }
-.fd-top .fd-verdict b { font-size: 20px; line-height: 1.45; }
 .fd-verdict b:not([class]), .fd-verdict b[class=""] { color: var(--heading); }
 .fd-lists > .fd-error { margin: 12px 8px 0; }
 .fd .fd-frame { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 6px 10px; border: 1px solid transparent; border-radius: 8px; font-size: 13.5px; }
@@ -94,10 +113,8 @@
 .fd-ignored li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
 .fd-ignored b { font-weight: 600; color: var(--heading); }
 
-/* ---------- the bar, the panes and the line under them ---------- */
-.fd-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.fd-bar { display: flex; align-items: center; gap: 12px; padding: 14px 20px; }
-.fd-bar .fd-move { margin-left: auto; }
+/* ---------- the panes and the strip under them ---------- */
+.fd-stage { grid-area: 3 / 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .fd-move.is-away { visibility: hidden; }
 .fd-seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .fd .fd-seg button { padding: 4px 10px; border-radius: 6px; font-size: 12px; line-height: 16px; white-space: nowrap; color: var(--muted-strong); }
@@ -112,7 +129,7 @@
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-animations-off]) .fd-again.is-busy svg { animation: pending-spin 900ms linear infinite; }
 }
-.fd-panes { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1; min-height: 0; border-top: 1px solid var(--border); }
+.fd-panes { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1; min-height: 0; }
 .fd-panes:not([data-show="both"]) { grid-template-columns: minmax(0, 1fr); }
 .fd-panes[data-show="figma"] > [data-side="built"], .fd-panes[data-show="built"] > [data-side="figma"] { display: none; }
 /* Figma lies over the built page, cut off at the handle's line. */
@@ -132,13 +149,22 @@
 .fd-cap { display: flex; align-items: center; gap: 8px; height: 43px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; white-space: nowrap; color: var(--muted-strong); }
 .fd-cap b { font-weight: 600; color: var(--heading); }
 .fd-cap-end { margin-left: auto; }
-.fd-read { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-height: 41px; padding: 9px 20px; border-top: 1px solid var(--border); font-size: 13px; }
-.fd-read b { font-weight: 600; color: var(--heading); }
-.fd-read em { font-style: normal; }
-.fd-read kbd { padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--chip); color: var(--heading); font: 400 12px/18px var(--orc-font-mono); }
+/* One height whatever it says, so nothing above it moves as you point about. */
+.fd-read { flex: none; display: flex; align-items: center; gap: 28px; box-sizing: border-box; height: 104px; padding: 0 20px; border-top: 1px solid var(--border); font-size: 13px; line-height: 20px; }
 .fd-quiet, .fd-hint { color: var(--muted-strong); }
-.fd-hint { font-size: 12.5px; }
-.fd-dock .fd-hint { margin-left: auto; }
+.fd-about { flex: 0 0 clamp(150px, 24%, 240px); min-width: 0; }
+.fd-about b { font-weight: 600; color: var(--heading); }
+.fd-about code { margin-left: 8px; font: 400 12px/20px var(--orc-font-mono); color: var(--muted-strong); }
+.fd-about p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-about :is(.yes, .no), .fd-compare th span { display: inline-flex; align-items: center; gap: 5px; }
+.fd-facts-scroll { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.fd-compare { border-collapse: collapse; }
+.fd-compare :is(th, td) { padding: 2px 24px 2px 0; text-align: left; white-space: nowrap; }
+.fd-compare th { font-size: 12px; font-weight: 400; color: var(--muted-strong); }
+.fd-compare th svg { margin-right: 5px; }
+.fd-compare tbody td { font: 400 12.5px/20px var(--orc-font-mono); color: var(--heading); }
+.fd-compare tbody td.no { font-weight: 600; color: var(--red-text); }
+.fd-swatch { display: inline-block; width: 12px; height: 12px; margin-right: 6px; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--heading) 30%, transparent); border-radius: 4px; vertical-align: -2px; }
 
 /* ---------- beside the running app (design-dock.js) ---------- */
 .fd-dock { display: flex; flex-direction: column; height: 100%; }
@@ -146,18 +172,21 @@
 .fd-dock-top { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .fd-dock-top .fd-seg { flex: none; margin-left: auto; }
 .fd-dock-top h2 { font-size: 13px; line-height: 1.4; font-weight: 400; color: var(--muted-strong); }
-.fd-dock-top .fd-verdict { margin: 0 !important; }
-.fd-dock .fd-panes { border-top: 0; }
+.fd-dock .fd-read { gap: 20px; }
 .fd-dock .fd-cap-end { display: flex; align-items: center; gap: 12px; }
-.fd .fd-note-line { padding: 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted-strong); }
+.fd .fd-note-line { grid-area: 2 / 1 / auto / -1; padding: 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted-strong); }
+.fd .fd-note-line.no { color: var(--red-text); }
 
 /* ---------- one canvas ---------- */
 .fd-canvas {
   /* clip, not hidden: a hidden overflow still scrolls to show a focused dot. */
-  position: relative; flex: 1; min-height: 0; overflow: clip; background: var(--code);
+  position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: clip; background: var(--code);
   touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab;
 }
-.fd-canvas[data-over] { cursor: var(--orc-cursor-pointer, pointer); }
+/* The numbers you asked for lie over the pins, and nothing over the rulers. */
+.fd-canvas .fd-pill { z-index: 1; }
+.fd-canvas > :is(.fd-ruler, .fd-corner, .fd-guides, .fd-ghost) { z-index: 2; }
+.fd-canvas[data-over] { cursor: default; }
 .fd-canvas[data-dragging] { cursor: grabbing; }
 .fd-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .fd-board { position: absolute; display: block; max-width: none; background: #fff; }
@@ -170,12 +199,15 @@
 .fd-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 18px; color: var(--muted-strong); }
 .fd-label.is-on { color: var(--accent-text); }
 .fd-box { outline: 2px solid var(--on-design); }
-.fd-box.is-hover { outline-width: 1px; }
-.fd-box.is-to { outline-style: dashed; }
+.fd-box.is-hover { outline-width: 1.5px; }
+.fd-box.is-off { outline-color: var(--off-design); }
+.fd-box:is(.is-to, .is-alone) { outline-style: dashed; }
 .fd-box.is-missing { outline: 1.5px dashed var(--off-design); }
 .fd-line { background: var(--on-design); }
 .fd-pill { padding: 0 6px; border-radius: 4px; background: var(--on-design); color: var(--on-design-text); font: 600 12px/18px var(--orc-font-mono); translate: -50% 6px; }
 .fd-pill[data-down="true"] { translate: 8px -50%; }
+.fd-pill.fd-tag { display: flex; align-items: center; gap: 5px; translate: none; white-space: nowrap; }
+.fd-tag span { margin-left: 2px; padding-left: 7px; border-left: 1px solid color-mix(in srgb, var(--on-design-text) 45%, transparent); font: 600 12px/18px var(--orc-font-sans); }
 .fd-pill.is-band { translate: -50% 0; }
 .fd-pill.is-band[data-down="true"] { translate: -100% -50%; }
 .fd-band { background: color-mix(in srgb, var(--on-design) var(--shade, 26%), transparent); border: 0 solid var(--on-design); border-width: 0 1px; }
@@ -189,9 +221,15 @@
 .fd .fd-pin { position: absolute; left: -10px; top: -10px; text-align: center; pointer-events: auto; }
 /* A pin stays small on the picture and is big enough for a finger. */
 @media (pointer: coarse) { .fd-pin::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; } }
+/* Out of the way of a part's own numbers. */
+.fd-pins[data-faint] .fd-pin:not(.is-on, :hover, :focus-visible) { opacity: .3; }
 .fd .fd-pin.is-asked { background: var(--on-design); }
 .fd .fd-pin.is-on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--on-design) 40%, transparent); }
 .fd .fd-pin.is-off.is-on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--off-design) 40%, transparent); }
+
+/* The pointer in the same spot on the other side. */
+.fd-ghost { position: absolute; left: -1.5px; top: -1.5px; fill: var(--on-design); stroke: var(--on-design-text); stroke-width: 1.2; stroke-linejoin: round; opacity: 0; pointer-events: none; }
+.fd-ghost[data-on] { opacity: 1; }
 
 :is(.fd, .qa-beside-edge) .fd-ruler { position: absolute; left: 0; top: 0; overflow: hidden; border-radius: 0; background: var(--panel); color: var(--muted-strong); font: 400 11px/1 var(--orc-font-sans); touch-action: none; }
 :is(.fd, .qa-beside-edge) .fd-ruler[data-axis="x"] { right: 0; width: 100%; height: 20px; border-bottom: 1px solid var(--border); cursor: ns-resize; }
@@ -218,31 +256,41 @@
 .fd-guide[data-axis="y"] b { left: 3px; top: 7px; }
 
 /* ---------- before there is a design ---------- */
-.fd-start { grid-column: 1 / -1; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; }
+.fd-start { grid-area: 1 / 1 / -1 / -1; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; }
 .fd-start h2 { font-size: 20px; line-height: 1.3; font-weight: 600; color: var(--heading); text-wrap: balance; }
 .fd-start p { max-width: 52ch; }
 .fd-start orc-button { margin-top: 8px; }
 .fd-start .fd-small { font-size: 12.5px; color: var(--muted-strong); }
-.fd > .fd-error { grid-column: 1 / -1; padding: 24px; }
+.fd > .fd-error { grid-area: 1 / 1 / -1 / -1; padding: 24px; }
 
 /* ---------- a phone, or a narrow window ---------- */
 /* The picture stays on top while you talk under it. --fd-tab is the tab's
    height, from design-tab.js. */
-.fd.compact { --picture: calc(var(--fd-tab, 100vh) * .44); display: flex; flex-direction: column; overflow-y: auto; }
+.fd.compact { --picture: calc(var(--fd-tab, 100vh) * .4); display: flex; flex-direction: column; overflow-y: auto; scroll-padding: calc(var(--picture) + 111px) 0 84px; }
 .fd.compact:has(> .fd-start) { justify-content: center; }
 .fd.compact .fd-rail { display: contents; }
-.fd.compact .fd-top { order: 0; padding: 14px 16px 10px; background: var(--panel); }
-.fd.compact .fd-stage { position: sticky; top: 0; z-index: 1; order: 1; flex: none; height: var(--picture); border-block: 1px solid var(--border); background: var(--bg); }
+.fd.compact .fd-head { order: 0; flex: none; padding: 8px 12px 8px 8px; }
+.fd.compact .fd-back { min-width: 36px; min-height: 36px; justify-content: center; }
+.fd.compact .fd-name { flex: 1; }
+.fd.compact .fd-count { padding: 0 4px 0 0; background: none; cursor: default; }
+.fd.compact :is(.fd-back span, .fd-count > svg) { display: none; }
+.fd.compact .fd-claude { flex-basis: 100%; }
+.fd.compact .fd-claude::part(button) { width: 100%; justify-content: center; }
+.fd.compact .fd-top { order: 2; padding: 14px 16px 0; background: var(--panel); }
+.fd.compact .fd-stage { position: sticky; top: 0; z-index: 1; order: 1; flex: none; height: calc(var(--picture) + 104px); border-bottom: 1px solid var(--border); background: var(--bg); }
 .fd.compact .fd-lists { order: 2; flex: 1 0 auto; padding: 10px 8px 16px; overflow: visible; background: var(--panel); }
 .fd.compact .fd-foot { position: sticky; bottom: 0; z-index: 1; order: 3; padding: 10px 16px max(12px, env(safe-area-inset-bottom)); background: var(--panel); }
-.fd.compact .fd-bar { justify-content: space-between; gap: 8px; padding: 8px 12px; }
-.fd.compact :is(.fd-move, [data-view="both"], [data-zoom="life"], [data-zoom="fit"] span, .fd-cap, .fd-read) { display: none; }
-.fd.compact .fd-panes { border-top: 0; }
+.fd.compact .fd-tools { justify-content: space-between; gap: 8px; margin: 0; padding: 8px 12px; }
+.fd.compact :is(.fd-move, [data-view="both"], [data-zoom="life"], [data-zoom="fit"] span, .fd-cap) { display: none; }
+.fd.compact .fd-read { gap: 12px; padding: 0 16px; }
+.fd.compact .fd-about { flex-basis: 34%; }
+.fd.compact .fd-compare :is(th, td) { padding-right: 14px; }
+.fd.compact .fd-about p { white-space: normal; }
+.fd.compact .fd-about code { display: none; }
 .fd.compact .fd-seg button { min-height: 36px; padding: 4px 14px; }
 .fd.compact :is(.fd-frame, .fd-row, .fd-fold) { min-height: 44px; }
 .fd.compact :is(.fd-frame, .fd-fold) { align-items: center; }
 .fd.compact .fd-item.now > button { min-height: 0; }
-.fd.compact :is(.fd-item, .fd-talk > p, .fd-reply) { scroll-margin: calc(var(--picture) + 7px) 0 84px; }
 .fd.compact orc-button::part(button) { min-height: 44px; padding-inline: 12px; }
 .fd.compact .fd-send { width: 34px; height: 34px; right: 1px; bottom: 1px; }
 @media (forced-colors: active) {

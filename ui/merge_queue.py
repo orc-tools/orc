@@ -326,6 +326,18 @@ def entry_stalled(entry, meta):
     return meta.get("status") == "escalated" and _main_conflict(meta)
 
 
+def merge_stopped(entry, meta):
+    """Whether a merge failed and is not on its way again. Orc resolves a
+    conflict it is still working on, and restarts a helper that broke off, by
+    itself."""
+    if conflict_resolution_pending(meta):
+        return False
+    error = entry.get("dispatchError")
+    if error:
+        return not (entry.get("claimToken") and str(error).startswith(_AUTO_RECOVERABLE_HELPER_ERRORS))
+    return meta.get("status") == "escalated" and _main_conflict(meta)
+
+
 class MergeQueue:
     def __init__(self, runs, repository, *, read_run=None, write_run=None):
         self.runs = Path(runs)

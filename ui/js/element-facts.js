@@ -1,9 +1,10 @@
 // Facts about one element, read from the page it is on: its short name, a
-// selector that finds it again, and the style rules that apply to it. Pointing
-// at part of Orc (js/feedback-point.js) imports this file. The QA browser's
-// inspector (js/qa-inspector.js) puts it in front of its agent as plain text,
-// inside the page under test, so it may import nothing and hold function
-// declarations only.
+// selector that finds it again, how it looks and the style rules that apply to
+// it. Pointing at part of Orc (js/feedback-point.js) imports this file, and so
+// does the Design tab for Figma's side (js/design-parts.js). The QA browser's
+// inspector (js/qa-inspector.js) and `orc-figma check` (figma/measure.cjs) put it
+// inside the page under test as plain text, so it may import nothing and hold
+// function declarations only.
 
 export function clipText(text, max) {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
@@ -84,6 +85,120 @@ export function nameOf(element) {
   }
   const text = (element.innerText ?? element.textContent ?? '').replace(/\s+/g, ' ').trim();
   return text ? clipText(text, 80) : null;
+}
+
+// Where an element is on screen. Words in a line of text are only as tall as
+// their letters there, and a design gives them the height of their lines.
+export function boxOf(element) {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  const leading = parseFloat(style.lineHeight), edged = parseFloat(style.paddingTop) || parseFloat(style.borderTopWidth);
+  if (style.display !== 'inline' || edged || !leading || !height || !element.textContent.trim()) return { x, y, width, height };
+  const letters = element.getClientRects()[0].height;
+  return { x, y: y - (leading - letters) / 2, width, height: height + leading - letters };
+}
+
+// A colour as [red, green, blue, alpha], whatever the page wrote it as.
+export function rgbaOf(color) {
+  const plain = /^rgba?\(([^)]*)\)$/.exec(color || '');
+  if (plain) {
+    const parts = plain[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (parts.length >= 3 && parts.every(Number.isFinite)) return [...parts.slice(0, 3).map(Math.round), parts[3] ?? 1];
+  }
+  const paint = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  if (!paint) return [0, 0, 0, 0];
+  paint.canvas.width = paint.canvas.height = 1;
+  paint.fillStyle = 'rgba(0, 0, 0, 0)';
+  paint.fillStyle = color;
+  paint.fillRect(0, 0, 1, 1);
+  const [red, green, blue, alpha] = paint.getImageData(0, 0, 1, 1).data;
+  return [red, green, blue, Math.round(alpha / 2.55) / 100];
+}
+
+// The element whose own words are all the words in this one, or null when it has
+// none or they are in several places. A button's label is one; a card is not.
+export function wordsIn(element) {
+  if (/^(input|textarea|select)$/.test(element.localName)) return element;
+  let at = element;
+  for (;;) {
+    const nodes = Array.from(at.childNodes).filter(node => (node.nodeType === 3 || node.nodeType === 1) && node.textContent.trim());
+    if (!nodes.length) return null;
+    if (nodes.some(node => node.nodeType === 3)) return at;
+    if (nodes.length > 1) return null;
+    [at] = nodes;
+  }
+}
+
+// Where the words are in an element that also draws a box round them, such as a
+// button: a design has those as two parts. Null when the element is only words.
+export function wordsBoxOf(element) {
+  const own = Array.from(element.childNodes).filter(node => node.nodeType === 3 && node.textContent.trim());
+  if (!own.length) return null;
+  const range = document.createRange();
+  if (own.length === 1) range.selectNode(own[0]); else range.selectNodeContents(element);
+  const words = range.getBoundingClientRect(), box = element.getBoundingClientRect(), style = getComputedStyle(element);
+  if (!words.width || !words.height) return null;
+  const boxed = ['paddingTop', 'paddingLeft', 'borderTopWidth', 'borderLeftWidth'].some(name => parseFloat(style[name]))
+    || rgbaOf(style.backgroundColor)[3] || style.backgroundImage !== 'none';
+  const leading = parseFloat(style.lineHeight) || words.height;
+  const letters = range.getClientRects()[0].height, height = words.height + leading - letters;
+  if (!boxed && box.height <= height + 2) return null;
+  return { x: words.x, y: words.y - (leading - letters) / 2, width: words.width, height };
+}
+
+// The first family of a list the page can really draw with. One that never
+// loaded draws as wide as the plain fonts behind it.
+export function drawnFont(families) {
+  const paint = document.createElement('canvas').getContext('2d');
+  const names = (families || '').split(',').map(name => name.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  const wide = (name, behind) => { paint.font = `40px ${name ? `"${name}", ` : ''}${behind}`; return paint.measureText('mmmMWWli10Qg@&').width; };
+  const plain = /^(system-ui|-apple-system|blinkmacsystemfont|ui-[a-z-]+|sans-serif|serif|monospace|cursive|fantasy)$/i;
+  return (paint && names.find(name => plain.test(name) || ['monospace', 'serif'].some(behind => wide(name, behind) !== wide('', behind)))) || names[0] || '';
+}
+
+// How an element looks, as the browser worked it out, so the same part of a
+// design can be read the same way and set beside it. `fontOf` says which font of
+// its list to name.
+export function lookOf(element, fontOf) {
+  const style = getComputedStyle(element);
+  const px = value => Math.round(parseFloat(value) * 10) / 10 || 0;
+  const sides = ['Top', 'Right', 'Bottom', 'Left'];
+  const { width, height } = element.getBoundingClientRect();
+  const round = corner => {
+    const set = style[`border${corner}Radius`].split(' ')[0];
+    return Math.min(set.endsWith('%') ? Math.round(parseFloat(set) * width / 10) / 10 : px(set), Math.round(Math.min(width, height) * 5) / 10);
+  };
+  const border = sides.map(side => px(style[`border${side}Width`]));
+  const look = {
+    padding: sides.map(side => px(style[`padding${side}`])),
+    border, line: rgbaOf(style[`border${sides[Math.max(0, border.findIndex(Boolean))]}Color`]),
+    corners: ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(round),
+    fill: rgbaOf(style.backgroundColor),
+    picture: style.backgroundImage !== 'none',
+    shadow: style.boxShadow === 'none' ? '' : style.boxShadow,
+    opacity: Number(style.opacity),
+  };
+  if (/flex|grid/.test(style.display)) {
+    const down = style.display.includes('grid') ? style.gridTemplateColumns.split(' ').length < 2 : style.flexDirection.startsWith('column');
+    look.gap = px(down ? style.rowGap : style.columnGap);
+    look.down = down;
+  }
+  const words = wordsIn(element);
+  if (words) {
+    const type = words === element ? style : getComputedStyle(words);
+    look.type = {
+      font: fontOf ? fontOf(type.fontFamily) : type.fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, ''),
+      size: px(type.fontSize), weight: Number(type.fontWeight) || 400, leading: px(type.lineHeight),
+      spacing: Math.round(parseFloat(type.letterSpacing) * 100) / 100 || 0, color: rgbaOf(type.color),
+      italic: type.fontStyle !== 'normal', under: type.textDecorationLine === 'none' ? '' : type.textDecorationLine,
+    };
+  }
+  return look;
+}
+
+// Whether there is a box to see in a look, not only what is in it.
+export function isDrawn(look) {
+  return Boolean(look && (look.fill[3] > 0.02 || look.picture || look.shadow || look.border.some(Boolean)));
 }
 
 // Specificity as [ids, classes, types] of one simple selector list item.

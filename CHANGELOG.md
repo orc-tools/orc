@@ -7,6 +7,24 @@ Each release is a `## v<version>` section, newest first, written and reviewed
 by the publisher before it goes out. A release bundles every change since the
 one before.
 
+## v4.253.0 (2027-01-02)
+
+- Calendar now opens on the day: your meetings in order, the gaps between them, the next meeting and its flashcard. Join no longer sends twice, and Calendar says so when a day can't load.
+- Figma and the build can be compared full screen, part by part. Orc reads how each layer looks and matches it with the built page, and a damaged frame file no longer stops the Design tab from opening.
+- Work launched from Chat through Amp now returns to Ship with proof that it was merged locally. You can swipe left on a finished Amp thread to archive it, and finished Amp tasks are grouped in Chat.
+- Orc Connect lets invited people in with one sign-in, and allowed GitHub members can create an account without an email. Wi-Fi pairing certificates now work on iPhones, and a damaged one is reported on its card.
+- A chat can control the runs it opened on a linked computer. You can see receipts from linked computers and turn them off on any one of them.
+- Opened runs in Chat fit on one line, with whole project and computer names. On phones, long statuses are shortened ahead of the computer name.
+- Opus 5.6 is now the default Opus model.
+- Alpenglow's lake now shows a rippling reflection of the landscape, and the scenery follows your Home animation setting.
+- Vault chats start with the vault's own model, Create waits while Orc finds the project, and vaults are ordered by when they last changed. Connecting Cloudflare D1 asks you to sign in again and tells you when access is missing.
+- Syncing is safer. Orc no longer saves partial edits to records it can't read, keeps edited items when something is deleted, and recovers replaced stores. Calendar feeds are protected.
+- Update news now sits on the Orc icon. The review comments card can be folded down to its heading.
+- When a screen can't load, Orc now says what failed and keeps trying. A retry that fails the same way shows the failure again.
+- One refill of an account's usage is now acknowledged on all your linked computers.
+- The Run on button and a phone's active runs line now name the computer, and the Datadog icon shows in the More menu. The composer shows only the selected effort beside the slider.
+- Smaller fixes: the run title stays readable on a small phone held sideways, text no longer flickers when you switch between Chat and QA, and undo on a sticky note no longer fails on one that is being deleted. Swipes in the sidebar also behave better with a mouse.
+
 ## v4.240.0 (2026-12-31)
 
 - Vaults and Projects are now one Vaults screen. Each vault is drawn as a clear plastic folder that opens into its page, and a project is a board you fill by asking its own chat, with linked repos. Plugins can keep a folder there, and Link Arcade keeps one of your newest saves.

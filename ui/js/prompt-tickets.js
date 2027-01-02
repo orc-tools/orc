@@ -2,7 +2,7 @@
 // here as a linked ORC-12 badge; whatever is typed in the textarea is the extra
 // the run gets beside the ticket's own text.
 //
-// Calendar's Generate flashcard puts a meeting here instead, as one badge: the
+// Calendar's Make flashcard puts a meeting here instead, as one badge: the
 // draft then starts that meeting's prep run, and the typed text is the user's
 // note beside it. A meeting run takes no tickets, so the two never mix: adding
 // one kind replaces the other.
@@ -271,7 +271,7 @@ export function promptMeeting() {
   return meeting ? { ...meeting } : null;
 }
 
-// Calendar's Generate flashcard: this meeting replaces any meeting or tickets
+// Calendar's Make flashcard: this meeting replaces any meeting or tickets
 // already in the prompt. `record` is the meetingPrep the server checks.
 export function setPromptMeeting(record) {
   if (!strip || !record?.key || !record.title) return false;

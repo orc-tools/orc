@@ -1072,7 +1072,7 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     // Until the new pictures are read, a redraw puts the last ones back.
     const tour = state.walkthrough = key ? { ...state.walkthrough, key } : { key };
     if (!key) return placeWalkthrough(state);
-    tour.promise = readWalkthroughSummary(run.id, state.loads.signal);
+    tour.promise = readWalkthroughSummary(run, state.loads.signal);
     const data = await tour.promise;
     if (shownState !== state || tour !== state.walkthrough) return;
     if (data) state.walkthrough = { key, slides: walkthroughSlides(data), pictures: walkthroughPictures(run, data) };
@@ -1224,7 +1224,11 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
   // The agent reports checks as it works, so every refresh of the panel asks
   // again. The section repaints alone: painting the panel remounts the editor.
   async function loadVerification(run, state, force = false) {
-    if (state.verificationLoading && !force) return;
+    if (state.verificationLoading && !force) {
+      // The read under way may have left before what changed just now.
+      state.verificationLoading.again = true;
+      return;
+    }
     const request = state.verificationLoading = {};
     const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/checks`, { cache: 'no-store', signal: state.loads.signal }).catch(() => null);
     const data = response?.ok ? await response.json().catch(() => null) : null;
@@ -1233,7 +1237,9 @@ const SLACK_POST_STATES = { waiting: 'Posted, no reaction yet', 'picked-up': 'Pi
     // A decision can be saved while a read of the old result is in flight.
     if (state.verificationLoading !== request) return;
     state.verificationLoading = null;
-    if (!valid || shownState !== state) return;
+    if (shownState !== state) return;
+    if (request.again) loadVerification(shownRun, state);
+    if (!valid) return;
     state.verification = data;
     for (const token of state.checkReplies.keys()) {
       if (!data.checks.some(check => check.reviewToken === token)) state.checkReplies.delete(token);

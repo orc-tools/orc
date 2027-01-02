@@ -345,15 +345,16 @@ def _ping_socket(path: str) -> bool:
 class ShellHostServer:
     """Unix-socket server owning live PTY shells independent of orc-ui."""
 
-    def __init__(self, socket_path: str):
+    def __init__(self, socket_path: str, state_dir: str | None = None):
         self.socket_path = os.path.abspath(socket_path)
+        self.state_dir = state_dir
         self.lock_path = self.socket_path + ".lock"
         self.lock = threading.RLock()
         self.shells: dict[tuple[str, int], HostedShell] = {}
         self.by_id: dict[str, HostedShell] = {}
         self.ever_had_shell = False
         self.empty_since: float | None = None
-        self.started_at = time.monotonic()
+        self.started_at = self.state_seen = time.monotonic()
         self.active_rpcs = 0
         self.stopping = False
         self.owns_socket = False
@@ -413,6 +414,13 @@ class ShellHostServer:
             return self.empty_since is not None and (now - self.empty_since) >= self.idle_seconds
         return (now - self.started_at) >= self.startup_grace
 
+    def _orphaned(self, now: float) -> bool:
+        """Whether the Orc these shells belong to was deleted, as a browser
+        test's is when it ends. Only a folder that stays gone counts."""
+        if not self.state_dir or os.path.isdir(self.state_dir):
+            self.state_seen = now
+        return now - self.state_seen >= self.startup_grace
+
     def _try_idle_shutdown(self) -> bool:
         with self.lock:
             if not self._idle_due(time.monotonic()):
@@ -470,7 +478,7 @@ class ShellHostServer:
                 try:
                     conn, _ = sock.accept()
                 except socket.timeout:
-                    if self._try_idle_shutdown():
+                    if self._try_idle_shutdown() or self._orphaned(time.monotonic()):
                         break
                     continue
                 except OSError:
@@ -725,14 +733,17 @@ class ShellHostServer:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1 or not args[0]:
-        print("usage: shell_host.py <socket-path>", file=sys.stderr)
+    if len(args) not in (1, 2) or not all(args):
+        print("usage: shell_host.py <socket-path> [state-dir]", file=sys.stderr)
         return 2
     # Shells inherit an ignored signal but not a handler. One that ignored
     # SIGHUP would leave its commands running after its tab closed.
     signal.signal(signal.SIGHUP, lambda _signum, _frame: None)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    server = ShellHostServer(args[0])
+    if args[1:]:
+        # A long path keeps its socket elsewhere, so the folder may not exist yet.
+        _ensure_private_dir(args[1])
+    server = ShellHostServer(*args)
 
     def _stop(_signum, _frame):
         server.shutdown()

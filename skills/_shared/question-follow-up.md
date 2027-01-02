@@ -24,7 +24,9 @@ a child. Runs merged into a parent remain read-only.
   `orc-run machines --run-id <run-id>`. Use
   `orc-start-run --run-id <run-id> --machine <id> --project <folder> "<task>"`
   with requested destination choices and one self-contained task per run.
-  Check each result. Never substitute computers.
+  Check each result. Never substitute computers. When the user asks this chat
+  to merge, pause or message one of those runs, use
+  `orc-run <command> @computer:run-id`.
 - **In-chat (merged runs only).** Handle settings, git remotes, scripts and
   deployments from the checkout. Report what changed. Ask before publishing
   anything unnamed. If tracked files need editing, keep completed work and

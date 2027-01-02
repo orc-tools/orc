@@ -79,6 +79,14 @@ transcript. Choose **Re-summarize** from the recording menu once Wispr finishes,
 before adding notes or starting runs. This checks Wispr again. Calls, imported
 meetings and Scratchpad notes stay separate.
 
+## Import from Wispr Flow
+
+Recordings lists only what you import. Connect Wispr Flow, then choose
+**Import…** beside it to pick from your 25 most recent meetings and 25 most
+recent Scratchpad notes. Orc reads their titles when you open the picker and
+saves the full text of each one you import. Delete removes Orc's copy and
+leaves the original in Wispr Flow. Disconnecting keeps what you imported.
+
 ## Files
 
 - `frontend.js`: setup, call acknowledgment/consent/cutoff
@@ -217,7 +225,8 @@ reads as `interrupted`, with its lines but no audio.
 - `GET /api/feedback-recording/sessions/<id>/call-audio`: streams `call.m4a`
   (or `recording.mov` fallback) with byte-range support.
 - `GET/POST /api/feedback-recording/wispr*`: Wispr Flow OAuth connect/callback,
-  disconnect, forced index refresh, hidden item list, and local hide/restore.
+  disconnect, recent items to import (`/items`), and importing one (`/import`,
+  `{key}`).
 - `POST /api/feedback-recording/voice` (`{app}`),
   `POST …/sessions/<id>/voice/lines`, `…/voice/audio`, and `…/voice/finish`:
   browser voice session upload flow.

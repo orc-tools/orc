@@ -37,7 +37,7 @@ def _write_index(run_dir, agent, index):
     os.replace(temporary, headless_session._path(run_dir, agent + "-transcript.json"))
 
 
-def sync(run_dir, agent, final=False, strict=False):
+def sync(run_dir, agent, final=False, strict=False, *, normalize=None):
     """Keep complete NDJSON records before headless turn logs are pruned."""
     transcript = headless_session._path(run_dir, agent + "-transcript.jsonl")
     with headless_session._locked(run_dir, ".transcript.lock"):
@@ -88,9 +88,11 @@ def sync(run_dir, agent, final=False, strict=False):
             index["offset"] += len(complete)
             records = _records(agent, turn, complete, index["line"], stamp)
             index["line"] += len(complete.splitlines())
+            if normalize:
+                records = normalize(run_dir, turn, records)
             out.extend(json.dumps(record) + "\n" for record in records)
         if strict:
-            out += _missing_records(run_dir, agent, transcript, out, final, first_turn)
+            out += _missing_records(run_dir, agent, transcript, out, final, first_turn, normalize)
         # Each orc-ui's first run-list scan asks every external-harness run for its thread,
         # which lands here; with nothing new, writing would only fsync and
         # rename the same bytes again.
@@ -123,7 +125,7 @@ def _records(agent, turn, data, first_line, stamp):
     return records
 
 
-def _missing_records(run_dir, agent, transcript, pending, final, first_turn=1):
+def _missing_records(run_dir, agent, transcript, pending, final, first_turn, normalize):
     seen = set()
     for line in pending:
         seen.add(json.loads(line).get("uuid"))
@@ -145,8 +147,10 @@ def _missing_records(run_dir, agent, transcript, pending, final, first_turn=1):
             if final and _parses(data[len(complete):]):
                 complete = data
             data = complete
-        out.extend(json.dumps(record) + "\n" for record in _records(agent, turn, data, 0, stamp)
-                   if record["uuid"] not in seen)
+        records = _records(agent, turn, data, 0, stamp)
+        if normalize:
+            records = normalize(run_dir, turn, records)
+        out.extend(json.dumps(record) + "\n" for record in records if record["uuid"] not in seen)
     return out
 
 
@@ -155,4 +159,3 @@ def _parses(data):
         return isinstance(json.loads(data), dict)
     except ValueError:
         return False
-

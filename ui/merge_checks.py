@@ -15,25 +15,44 @@ import tempfile
 SOURCE_FILES = ("bin/orc-merge-main", "skills/orc/SKILL.md", "ui/serve.py",
                 "distribution/policy.json", "bin/test", "bin/orc-test-select", "tests/selection.json")
 TEST_PATH = re.compile(r"tests/(?:test_[a-zA-Z0-9_]+\.py|test-[a-zA-Z0-9_-]+\.m?js)")
+# The core tests take about 40 minutes at low priority on a quiet Mac, and about 50 on a busy one.
+MAIN_CORE_SECONDS = 90 * 60
+STOP_SECONDS = 10
+
+
+class TimedOut(ValueError):
+    """A command stopped at its time limit, with what it had printed."""
+
+    def __init__(self, message, output):
+        super().__init__(message)
+        self.output = output
 
 
 def is_source(repo):
     return all((Path(repo) / name).is_file() for name in SOURCE_FILES)
 
 
-def _run(root, *argv, timeout=30):
+def _run(root, *argv, timeout=30, **settings):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("GIT_", "ORC_TEST_"))}
     # These checks compare with main themselves.
-    env["ORC_TEST_ON_MAIN"] = "1"
+    env.update(settings, ORC_TEST_ON_MAIN="1")
     with subprocess.Popen(argv, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           start_new_session=True, text=True, errors="replace") as proc:
         try:
             output, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            raise ValueError(f"{argv[0]} did not finish in {timeout}s") from None
+            # A kill alone leaves bin/test's records of the run behind, about 250 MB.
+            for stop in (signal.SIGTERM, signal.SIGKILL):
+                # macOS refuses to signal a group that has ended but is not collected yet.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, stop)
+                try:
+                    output, _ = proc.communicate(timeout=STOP_SECONDS)
+                    break
+                except subprocess.TimeoutExpired as waiting:
+                    output = (waiting.output or b"").decode(errors="replace")
+            raise TimedOut(f"{argv[0]} did not finish in {timeout}s", output) from None
     return proc.returncode, output
 
 
@@ -300,7 +319,7 @@ def start_main_core(repo):
             return None
         with contextlib.suppress(FileNotFoundError):
             with (folder / "main-core.log").open() as log:
-                if log.readline().strip() in (f"PASS {head}", f"FAIL {head}"):
+                if log.readline().strip() in (f"PASS {head}", f"FAIL {head}", f"TIMEOUT {head}"):
                     return None
         # An update can restart the viewer mid-check. The worker keeps the
         # lock, its private clone and the log until this exact commit finishes.
@@ -309,6 +328,31 @@ def start_main_core(repo):
                                 # Never import from the viewer's checkout or depend on its working directory.
                                 env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
                                 start_new_session=True, pass_fds=(lock.fileno(),))
+
+
+def check_main_core(repo, head, limit=MAIN_CORE_SECONDS):
+    """Run the core tests on `head` and save the verdict and what they printed.
+    A check stopped at its limit is a TIMEOUT: it cannot say main is broken."""
+    try:
+        with snapshot(repo, head) as main:
+            # snapshot also accepts an uncommitted index. Here we have a real
+            # commit, so make HEAD match even if the source is on another branch.
+            _checked(main, "git", "update-ref", "--no-deref", "HEAD", head)
+            code, output = _run(main, "bin/test", timeout=limit, ORC_TEST_BACKGROUND="1", ORC_TEST_JOBS="2")
+        verdict = "FAIL" if code else "PASS"
+    except TimedOut as error:
+        verdict, output = "TIMEOUT", f"{error}, so this does not say main is broken.\n{error.output}"
+    except (OSError, ValueError) as error:
+        verdict, output = "FAIL", str(error)
+    log = Path(repo) / ".git/orc/main-core.log"
+    pending = log.with_suffix(".tmp")
+    pending.write_text(f"{verdict} {head}\n{output}")
+    pending.replace(log)
+    if verdict == "PASS":
+        return 0
+    print(f"Core tests {'failed' if verdict == 'FAIL' else 'did not finish'} on main at {head[:12]}. See {log.resolve()}",
+          file=sys.stderr)
+    return 1
 
 
 def recheck(repo, files, timeout=45):
@@ -352,21 +396,5 @@ def recheck_main(repo, run_dir, pending, timeout=45):
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--main-core"]:
-    head = sys.argv[2]
     os.nice(15)
-    try:
-        with snapshot(Path.cwd(), head) as main:
-            # snapshot also accepts an uncommitted index. Here we have a real
-            # commit, so make HEAD match even if the source is on another branch.
-            _checked(main, "git", "update-ref", "--no-deref", "HEAD", head)
-            code, output = _run(main, "env", "ORC_TEST_BACKGROUND=1", "ORC_TEST_JOBS=2", "bin/test", timeout=45 * 60)
-    except (OSError, ValueError) as error:
-        code, output = 1, str(error)
-    verdict = "FAIL" if code else "PASS"
-    log = Path(".git/orc/main-core.log")
-    pending = log.with_suffix(".tmp")
-    pending.write_text(f"{verdict} {head}\n{output}")
-    pending.replace(log)
-    if code:
-        print(f"Core tests failed on main at {head[:12]}. See {log.resolve()}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(check_main_core(Path.cwd(), sys.argv[2]))

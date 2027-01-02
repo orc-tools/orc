@@ -1,14 +1,15 @@
 // The runs a conversation opened, as numbered rows under Chat's newest reply:
 // where each one stands and its next action. The first that needs you is open,
 // with its proof and pictures, and it ships or goes back from here.
-import { announce, esc, runs, stampInSentence } from './core.js';
+import { announce, esc, stampInSentence } from './core.js';
 import { countedRing } from './counted-ring.js';
 import { compactAge, isSettledByHand, projectIconHtml } from './filters.js';
 import { loadStyles } from './lazy-css.js';
 import { reducedMotion } from './motion.js';
-import { openedRunsOf, orderOpenedRuns, unblocksText, waitText } from './opened-runs-model.js';
+import { orderOpenedRuns, unblocksText, waitText } from './opened-runs-model.js';
 import { openPairs, pairsChanged, sideLabels } from './picture-pairs.js';
 import { planPlain, planProjectName, planProjectPath } from './plan-model.js';
+import { ampReturnHtml, ampThreadLink, competingAmpPr } from './plugin-threads.js';
 import { markSeen, promptsFor } from './review-prompts.js';
 import { nextAction, openQuestions } from './run-next-action.js';
 import { isBuildRun, isMerged } from './run-presentation.js';
@@ -65,7 +66,7 @@ const link = (id, label, how = {}) => `<a class="${look(how)}" data-focus-key="$
 
 // `onDraw` follows a change this view made by itself, such as an offer that
 // came back, and `onToggle` a press that grows or shrinks a row.
-export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {} } = {}) {
+export function createOpenedRuns(runId, children, { onDraw = () => {}, onToggle = () => {} } = {}) {
   const element = document.createElement('div');
   element.className = 'chat-row chat-row-opened';
   element.innerHTML = `<section class="opened-runs" aria-label="Runs opened here">
@@ -81,7 +82,7 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
   let openedId = '';
 
   const wordsOf = entry => (entry.note ? noteWords(entry) : '');
-  const canMerge = entry => entry.kind === 'ready' && !entry.busy && !entry.done && !entry.unsure && !wordsOf(entry)
+  const canMerge = entry => !entry.run.owner && entry.kind === 'ready' && !entry.busy && !entry.done && !entry.unsure && !wordsOf(entry)
     && entry.shipButton?.request.action === 'enqueue-merge';
 
   // ---------- reading ----------
@@ -91,14 +92,21 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
 
   async function read(entry) {
     const { digest } = entry;
-    entry.reading = true;
+    const reading = {};
+    entry.reading = reading;
     let offer = null, failed = false;
     try { offer = await readOffer(entry.run); } catch { failed = true; }
-    if (!alive || entries.get(entry.id) !== entry || entry.digest !== digest) return;
+    if (!alive || entries.get(entry.id) !== entry || entry.digest !== digest || entry.reading !== reading) return;
     if (failed) {
-      setTimeout(() => { entry.reading = false; if (alive) update(); }, READ_AGAIN_MS);
+      setTimeout(() => {
+        if (entry.reading !== reading) return;
+        entry.reading = false;
+        if (alive) update();
+      }, READ_AGAIN_MS);
       return;
     }
+    const amp = entry.run.meta.ampThread;
+    if (offer && (amp?.blocked || competingAmpPr(entry.run.meta))) offer.button = null;
     Object.assign(entry, { reading: false, read: true, offer, shipButton: offer?.button, screens: offerScreens(entry.id, offer) });
     if (offer) {
       entry.slot = `ready:${entry.id}:${offer.digest}`;
@@ -110,25 +118,39 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
 
   function sync() {
     const before = shown.map(entry => entry.id).join();
-    const ordered = orderOpenedRuns(openedRunsOf(runId, runs), { settled: isSettledByHand });
+    const ordered = orderOpenedRuns(children, { settled: isSettledByHand });
     finished = ordered.finished;
     shown = ordered.rows.map(row => {
       const { run, kind } = row;
+      const previous = !run.owner && entries.get('amp:' + run.meta.ampThread?.id);
+      if (previous) {
+        if (pick?.id === previous.id) savePick(runId, pick = { ...pick, id: row.id });
+        if (previous.row?.contains(document.activeElement)) {
+          queueMicrotask(() => entries.get(row.id)?.row?.querySelector('.opened-fold')?.focus({ preventScroll: true }));
+        }
+      }
       const digest = run.meta.gateDigest;
       const entry = entries.get(row.id) || { ...fresh(digest), row: null };
       entries.set(row.id, entry);
-      if (!entry.busy && (entry.digest !== digest || (entry.done && kind !== 'ready'))) {
-        Object.assign(entry, fresh(digest));
+      const ampState = ampReturnHtml(run.meta);
+      if (!entry.busy && (entry.ampState !== ampState || entry.digest !== digest || (entry.done && kind !== 'ready'))) {
+        Object.assign(entry, fresh(digest), { ampState });
         turnedAt = Date.now();
       }
+      // Ship offers and feedback require a local gate digest. A linked
+      // command also needs a live agent turn, which a click cannot prove.
+      if (run.owner) return Object.assign(entry, row, { title: runTitle(run), read: true });
       const prompts = promptsFor(run);
       return Object.assign(entry, row, { title: runTitle(run), prompts,
-        action: kind === 'ask' ? nextAction(run, prompts, openQuestions(run.meta)) : null });
+        action: !run.amp && kind === 'ask' ? nextAction(run, prompts, openQuestions(run.meta)) : null });
     });
     if (shown.map(entry => entry.id).join() !== before) turnedAt = Date.now();
     const kept = new Set(shown.map(entry => entry.id));
     for (const [id, entry] of entries) {
       if (kept.has(id)) continue;
+      if (entry.run.amp && entry.row?.contains(document.activeElement) && finished.some(run => run.id === id)) {
+        queueMicrotask(() => finishedHost.querySelector('button')?.focus({ preventScroll: true }));
+      }
       entry.row?.remove();
       entries.delete(id);
     }
@@ -147,8 +169,10 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     const { kind, state, run } = entry;
     if (entry.done) return { tone: 'working', text: entry.feedback ? 'Changes requested' : shipState(entry.shipButton) };
     if (entry.error) return { tone: 'ask', text: entry.unsure ? 'Check this one' : 'Not sent' };
+    if (run.meta.ampThread?.blocked) return { tone: 'ask', text: 'Check Amp' };
+    if (competingAmpPr(run.meta)) return { tone: 'ask', text: 'Choose delivery' };
     if (kind === 'ready') return { tone: 'ready', text: run.meta.offerMergeToMain === false ? 'Ready for PR' : 'Ready to merge' };
-    if (kind === 'waiting') return { tone: 'waiting', text: waitText(entry, shown) };
+    if (kind === 'waiting') return { tone: run.amp ? 'pending' : 'waiting', text: waitText(entry, shown) };
     if (kind === 'ask') return { tone: state.key === 'ready' ? 'ready' : 'ask', text: state.label };
     return { tone: 'working', text: state.label === 'Working' && isBuildRun(run.meta) ? 'Building' : state.label };
   }
@@ -156,13 +180,12 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
   const startedAt = ({ run }) => Date.parse(run.meta.launchedAt) || 0;
   const startedText = entry => (startedAt(entry) ? `Started ${stampInSentence(new Date(startedAt(entry)))}` : '');
 
-  // The one thing to do from a closed row, or how long a run has worked.
+  // The one thing to do from a closed row.
   function shortAct(entry, open) {
     const { id, kind, action, shipButton, title } = entry;
-    if (kind === 'working') {
-      return startedAt(entry) ? `<span class="opened-age" title="${esc(startedText(entry))}">${esc(compactAge(new Date(startedAt(entry))))}</span>` : '';
-    }
-    if (open || entry.done) return '';
+    if (entry.run.amp) return threadLink(entry.run);
+    if (kind === 'working' || kind === 'waiting' || open || entry.done || entry.ampState) return '';
+    if (entry.run.owner) return link(id, 'Open run', { name: `Open ${title} on ${entry.run.computer}` });
     if (kind === 'ask') return link(id, action?.label || 'Open run', { page: action?.page, name: `${action?.label || 'Open run'}: ${title}` });
     if (kind !== 'ready' || !entry.read) return '';
     if (wordsOf(entry)) return button('fold', 'Finish note', { name: `Finish note: ${title}` });
@@ -174,18 +197,27 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     const { kind, offer, shipButton, action, state, error } = entry;
     const line = (name, html) => (html ? `<p class="opened-${name}">${html}</p>` : '');
     const failed = error ? `<p class="opened-error" role="alert">${esc(error)}</p>` : '';
+    if (entry.run.owner) {
+      const then = unblocksText(entry, shown, kind === 'ready' && entry.run.meta.offerMergeToMain !== false);
+      return line('summary', esc(state.detail || startedText(entry))) + line('then', then && LEADS_TO + esc(then));
+    }
     if (kind === 'ask') return line('summary', esc(action?.why || state.detail || state.label));
     if (kind !== 'ready') return line('summary', esc(state.detail || startedText(entry)));
     if (!entry.read) return '<p class="opened-proof is-waiting">Reading the build…</p>';
     if (!offer) return failed;
     const unblocks = unblocksText(entry, shown, shipButton?.request.action === 'enqueue-merge');
-    const why = offer.blocked ? `Can’t ship yet: ${offer.blocked}` : shipButton ? '' : 'This one ships from its own page.';
+    const why = competingAmpPr(entry.run.meta) || entry.run.meta.ampThread?.blocked ? '' : offer.blocked ? `Can’t ship yet: ${offer.blocked}` : shipButton ? '' : 'This one ships from its own page.';
     return line('summary', esc(planPlain(offer.summary))) + line('proof', proofHtml(offer)) + line('proof', esc(shipButton?.note || ''))
       + line('then', unblocks && LEADS_TO + esc(unblocks)) + line('why', esc(why)) + failed;
   }
 
+  const threadLink = run => ampThreadLink(run.amp?.threadId || run.meta.ampThread?.id,
+    { opened: true, external: run.amp?.external });
+
   function actsHtml(entry) {
+    if (entry.run.amp) return '';
     const { id, kind, action, shipButton, busy, unsure, noting } = entry;
+    if (entry.run.owner) return link(id, 'Open run', { lead: kind === 'ready' || kind === 'ask' });
     const go = link(id, 'Open run', { quiet: true });
     if (entry.done) return go;
     if (kind === 'ask') return (action && action.label !== 'Open run' ? link(id, action.label, { page: action.page, lead: true }) : '') + go;
@@ -211,16 +243,21 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     const more = `opened-${esc(entry.id)}`;
     row.className = 'opened-row';
     row.dataset.id = entry.id;
-    row.innerHTML = `<div class="opened-line"><span class="opened-orb">${orbRings(entry.id)}<span class="opened-number"></span></span><button type="button" class="opened-fold" data-act="fold" data-focus-key="fold" aria-controls="${more}"></button><span class="opened-project"></span><span class="opened-status"></span><span class="opened-do"></span>${CHEVRON}</div>
+    row.innerHTML = `<div class="opened-line"><span class="opened-orb">${orbRings(entry.id)}<span class="opened-number"></span></span><button type="button" class="opened-fold" data-act="fold" data-focus-key="fold" aria-controls="${more}"></button><span class="opened-meta">
+        <span class="opened-computer" id="${more}-computer" translate="no"></span><span class="opened-project"></span><span class="opened-status"></span><span class="opened-age"></span>
+      </span><span class="opened-do"></span>${CHEVRON}</div>
       <div class="opened-more" id="${more}"><div class="opened-words"><div class="opened-says"></div><div class="opened-acts"></div></div><div class="opened-pictures"></div></div>`;
     return row;
   }
+
+  const computerText = run => run.owner ? `${run.lastSeen ? '<span class="opened-seen">Last seen · </span>' : ''}${esc(run.computer)}` : '';
 
   function drawRow(entry, open) {
     const row = entry.row ||= makeRow(entry);
     const { run, note } = entry;
     const [line, more] = row.children;
-    const [orb, fold, project, status, act] = line.children;
+    const [orb, fold, meta, act] = line.children;
+    const [computer, project, status, age] = meta.children;
     const rings = [...orb.querySelectorAll('i')];
     const { tone, text } = statusOf(entry);
     const path = planProjectPath(run.meta), name = planProjectName(run.meta);
@@ -232,16 +269,24 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     row.toggleAttribute('data-open', open);
     write(orb.lastElementChild, String(entry.number));
     write(fold, esc(entry.title));
+    if (run.owner) fold.setAttribute('aria-describedby', computer.id);
+    else fold.removeAttribute('aria-describedby');
     fold.title = entry.title;
     fold.setAttribute('aria-expanded', String(open));
+    write(computer, computerText(run));
     write(project, name ? `${path ? projectIconHtml(path, name) : ''}<span title="${esc(name)}">${esc(name)}</span>` : '');
-    write(status, `<span title="${esc(text)}">${esc(text)}</span>`);
+    status.toggleAttribute('data-building', text === 'Building');
+    write(status, text ? `<span title="${esc(text)}">${esc(text)}</span>` : '');
+    const start = entry.kind === 'working' && !run.amp && startedAt(entry);
+    age.title = start ? startedText(entry) : '';
+    write(age, start ? esc(compactAge(new Date(start))) : '');
     write(act, shortAct(entry, open));
     more.hidden = !open;
     if (!open) return;
     const [words, pictures] = more.children;
     const acts = words.lastElementChild;
-    write(words.firstElementChild, saysHtml(entry));
+    const amp = entry.ampState;
+    write(words.firstElementChild, saysHtml(entry) + (amp ? '<p class="opened-summary">' + amp + '</p>' : ''));
     const old = words.querySelector('.toast-note');
     if (old !== note) old?.remove();
     if (note) {
@@ -249,7 +294,7 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
       note.hidden = !entry.noting || entry.done;
       note.contentEditable = entry.busy || entry.unsure ? 'false' : 'plaintext-only';
     }
-    write(acts, actsHtml(entry));
+    write(acts, actsHtml(entry) + (run.amp || run.owner ? '' : threadLink(run)));
     write(pictures, entry.done ? '' : picturesHtml(entry));
     pictures.hidden = !pictures.firstChild;
   }
@@ -263,10 +308,12 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
       waiting && `${waiting} waiting`].filter(Boolean);
     const ready = shown.filter(entry => entry.kind === 'ready');
     const going = ready.filter(canMerge);
+    const mergeLabel = ready.some(entry => entry.run.owner) ? `Merge ${going.length} local`
+      : going.length === 2 ? 'Merge both' : `Merge all ${going.length}`;
     // It waits for every offer, so its count never changes under a press.
     const all = merging ? button('merge-all', 'Merging…', { disabled: true })
       : going.length > 1 && ready.every(entry => entry.read)
-        ? button('merge-all', going.length === 2 ? 'Merge both' : `Merge all ${going.length}`,
+        ? button('merge-all', mergeLabel,
           { name: `Merge ${going.map(entry => entry.title).join(', then ')}` }) : '';
     const ring = countedRing(state => (state === 'working' ? working.length : RING[state] ? count(RING[state]) : 0));
     head.hidden = !counts.length;
@@ -274,9 +321,16 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
   }
 
   function drawFinished() {
-    const merged = finished.filter(run => isMerged(run.meta)).length;
-    const says = [merged && `${merged} merged`, finished.length > merged && `${finished.length - merged} done`].filter(Boolean).join(', ');
-    const rows = finished.map(run => `<li><a href="#${encodeURIComponent(run.id)}">${esc(runTitle(run))}</a><span>${esc(planProjectName(run.meta))}</span></li>`);
+    const counts = { merged: 0, closed: 0, archived: 0, done: 0 };
+    for (const run of finished) counts[run.amp?.outcome || (isMerged(run.meta) ? 'merged' : 'done')]++;
+    const says = Object.entries(counts).filter(([, count]) => count).map(([label, count]) => `${count} ${label}`).join(', ');
+    const rows = finished.map(run => {
+      const title = esc(runTitle(run)), project = esc(planProjectName(run.meta));
+      if (run.amp) return `<li class="opened-amp"><div>${title}<span>${project}</span></div><span>${esc(run.amp.stage)}</span>${threadLink(run)}</li>`;
+      const amp = ampReturnHtml(run.meta);
+      if (amp) return `<li><div><a href="#${encodeURIComponent(run.id)}">${title}</a><span>${amp}</span></div></li>`;
+      return `<li><a data-focus-key="finished-${esc(run.id)}" href="#${encodeURIComponent(run.id)}"><span title="${title}">${title}</span>${run.owner ? `<span class="opened-computer" translate="no">${computerText(run)}</span>` : ''}</a><span class="opened-project" title="${project}">${project}</span></li>`;
+    });
     finishedHost.hidden = !finished.length;
     write(finishedHost, `<button type="button" data-act="finished" data-focus-key="finished" aria-expanded="${showFinished}"><span class="opened-orb">${CHECK}</span>${says}${CHEVRON}</button>${showFinished ? `<ul>${rows.join('')}</ul>` : ''}`);
   }
@@ -308,7 +362,8 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     draw();
     onDraw();
   }
-  function update() {
+  function update(next = children) {
+    children = next;
     sync();
     draw();
   }
@@ -389,6 +444,7 @@ export function createOpenedRuns(runId, { onDraw = () => {}, onToggle = () => {}
     const act = event.target.closest('[data-act]')?.dataset.act;
     const entry = entries.get(event.target.closest('.opened-row')?.dataset.id);
     const side = event.target.closest('.opened-picture')?.dataset.side;
+    if (entry?.run.owner && act !== 'fold') return;
     if (side) showPictures(entry, side);
     else if (act === 'fold') toggle(entry);
     else if (act === 'note' || act === 'cancel') openNote(entry, act === 'note');

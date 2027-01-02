@@ -18,11 +18,11 @@ import json
 import re
 import tomllib
 
+import codex_toml
+
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ENV_REFERENCE = re.compile(r"\$\{(%s)\}" % ENV_NAME.pattern)
-_KEY = re.compile(r"""\s*(?:([A-Za-z0-9_-]+)|"((?:[^"\\]|\\.)*)"|'([^']*)')\s*""")
 # What a spec sets in each agent's entry. An edit replaces these and keeps
 # the entry's other settings, such as Claude's `oauth` or Codex's `enabled`.
 CLAUDE_KEYS = ("type", "url", "headers", "command", "args", "env")
@@ -284,7 +284,7 @@ def gemini_change(text, name, entry) -> str:
 def _codex_config(text) -> dict:
     try:
         config = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (ValueError, RecursionError):
         config = None
     if config is None or not isinstance(config.get("mcp_servers", {}), dict):
         raise EditError("Orc could not read that Codex config, so it left it alone.")
@@ -295,180 +295,34 @@ def codex_servers(text) -> dict:
     return {name: entry for name, entry in _codex_config(text).get("mcp_servers", {}).items() if isinstance(entry, dict)}
 
 
-def _toml_key(key) -> str:
-    return key if BARE_KEY.fullmatch(key) else _toml_value(key)
-
-
-def _toml_value(value) -> str:
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int | float):
-        return repr(value)
-    if isinstance(value, list):
-        return "[%s]" % ", ".join(_toml_value(item) for item in value)
-    if isinstance(value, dict):
-        return "{ %s }" % ", ".join("%s = %s" % (_toml_key(key), _toml_value(item)) for key, item in value.items())
-    # A date or a time, which TOML writes as ISO 8601.
-    return value.isoformat()
-
-
-def _table_lines(path, table) -> list[str]:
-    """A table and the tables inside it, as Codex writes them: its own
-    values first, then each table under its own header."""
-    lines = ["[%s]\n" % ".".join(_toml_key(key) for key in path)]
-    lines += ["%s = %s\n" % (_toml_key(key), _toml_value(value))
-              for key, value in table.items() if not isinstance(value, dict)]
-    for key, value in table.items():
-        if isinstance(value, dict):
-            lines += ["\n", *_table_lines([*path, key], value)]
-    return lines
-
-
-def _header(line) -> list[str] | None:
-    """The key path a table header line names, else None."""
-    text = line.strip()
-    if not text.startswith("["):
-        return None
-    close = "]]" if text.startswith("[[") else "]"
-    at, path = len(close), []
-    while True:
-        match = _KEY.match(text, at)
-        if not match:
-            return None
-        bare, basic, literal = match.groups()
-        if basic is not None:
-            try:
-                path.append(json.loads('"%s"' % basic))
-            except ValueError:
-                return None
-        else:
-            path.append(bare if bare is not None else literal)
-        at = match.end()
-        if not text.startswith(".", at):
-            break
-        at += 1
-    rest = text[at + len(close):].strip() if text.startswith(close, at) else None
-    return path if rest is not None and (not rest or rest.startswith("#")) else None
-
-
-def _blank(line) -> bool:
-    return not line.strip()
-
-
-def _aside(line) -> bool:
-    return _blank(line) or line.lstrip().startswith("#")
-
-
-def _server_blocks(lines, name=None) -> list[list[int]]:
-    """[start, end) line ranges of the tables under ``mcp_servers``, or of
-    one server's. A range stops before the blank lines and comments that
-    lead into the next table, and one server's tables with only those
-    between them are one range."""
-    headers = [(index, path) for index, line in enumerate(lines) if (path := _header(line)) is not None]
-    ranges = []
-    for position, (start, path) in enumerate(headers):
-        if path[:1] != ["mcp_servers"] or (name is not None and path[1:2] != [name]):
-            continue
-        end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
-        while end > start + 1 and _aside(lines[end - 1]):
-            end -= 1
-        if ranges and name is not None and all(_aside(line) for line in lines[ranges[-1][1]:start]):
-            ranges[-1][1] = end
-        else:
-            ranges.append([start, end])
-    return ranges
-
-
-def _normal(config) -> dict:
-    """The config without an empty ``mcp_servers``, which a bare
-    ``[mcp_servers]`` header leaves behind once its last server goes."""
-    return {key: value for key, value in config.items() if not (key == "mcp_servers" and value == {})}
-
-
-def _spliced(lines, ranges, block, at) -> str:
-    """The lines without ``ranges``, and with ``block`` put in before line
-    ``at`` (none when ``at`` is -1). Where lines went or came, a blank line
-    separates what is left, the blank lines that followed go, and none ends
-    the file; every other line keeps its bytes."""
-    out, seam = [], False
-
-    def put(line):
-        nonlocal seam
-        if seam:
-            if _blank(line):
-                return
-            if out and not _blank(out[-1]):
-                out.append("\n")
-            seam = False
-        out.append(line if line.endswith("\n") else line + "\n")
-
-    for index in range(len(lines) + 1):
-        if index == at:
-            seam = True
-            for line in block:
-                put(line)
-            seam = True
-        if index == len(lines):
-            break
-        if any(start <= index < end for start, end in ranges):
-            seam = True
-        else:
-            put(lines[index])
-    while seam and out and _blank(out[-1]):
-        out.pop()
-    return "".join(out)
-
-
 def codex_change(text, name, entry) -> str:
-    """The Codex config with server ``name`` set to ``entry``, or removed
-    when ``entry`` is None. The rest of the file keeps its own bytes. An edit
-    whose result does not read back as exactly that change is refused: a
-    server written some other way than its own table is one."""
-    current = _codex_config(text)
-    expected = copy.deepcopy(current)
+    """Set or remove one server, never overwriting a non-server setting."""
+    expected = _codex_config(text)
     servers = expected.setdefault("mcp_servers", {})
+    if name in servers and not isinstance(servers[name], dict):
+        raise EditError("Codex setting %s is not a server table. Change it in the file." % name)
+    if codex_toml.same(servers.get(name), entry):
+        return text
     if entry is None:
-        servers.pop(name, None)
+        del servers[name]
     else:
         servers[name] = entry
-    if _normal(expected) == _normal(current):
-        return text
-    lines = text.splitlines(keepends=True)
-    owned = _server_blocks(lines, name)
-    block = _table_lines(["mcp_servers", name], entry) if entry is not None else []
-    if owned:
-        at = owned[0][0]
-    else:
-        every = _server_blocks(lines)
-        at = every[-1][1] if every else len(lines)
-    candidate = _spliced(lines, owned, block, at if block else -1)
-    try:
-        if _normal(tomllib.loads(candidate)) == _normal(expected):
-            return candidate
-    except tomllib.TOMLDecodeError:
-        pass
+    candidate = codex_toml.render(text, expected, "mcp_servers", name)
+    if candidate is not None:
+        return candidate
     raise EditError("Orc could not safely change %s in that Codex config. Change it in the file." % name)
 
 
 def codex_rename(text, name, new_name) -> str:
     """The Codex config with a server renamed where it stands."""
-    servers = codex_servers(text)
-    if name not in servers:
+    expected = _codex_config(text)
+    servers = expected.get("mcp_servers", {})
+    if not isinstance(servers.get(name), dict):
         raise EditError("%s is no longer in that Codex config." % name)
     if new_name in servers:
         raise EditError("Codex already has a server named %s there." % new_name)
-    lines = text.splitlines(keepends=True)
-    owned = _server_blocks(lines, name)
-    block = _table_lines(["mcp_servers", new_name], servers[name])
-    candidate = _spliced(lines, owned, block, owned[0][0]) if owned else None
-    expected = _codex_config(text)
-    expected["mcp_servers"] = {(new_name if key == name else key): value
-                               for key, value in expected["mcp_servers"].items()}
-    try:
-        if candidate is not None and tomllib.loads(candidate) == expected:
-            return candidate
-    except tomllib.TOMLDecodeError:
-        pass
+    servers[new_name] = servers.pop(name)
+    candidate = codex_toml.render(text, expected, "mcp_servers", name, rename=new_name)
+    if candidate is not None:
+        return candidate
     raise EditError("Orc could not safely rename %s in that Codex config. Rename it in the file." % name)

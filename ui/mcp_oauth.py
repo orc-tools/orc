@@ -334,7 +334,7 @@ def register(discovery: dict, *, redirect_uri: str, client_name: str = "Orc", op
 
 
 def start(discovery: dict, client: dict, *, redirect_uri: str, scope: str | None = None,
-          now: float | None = None) -> tuple[str, dict]:
+          now: float | None = None, prompt: str | None = None) -> tuple[str, dict]:
     """The browser URL that starts the sign-in, and the pending state finish() needs."""
     verifier = secrets.token_urlsafe(96)  # 128 unreserved characters, the SDK's length
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
@@ -346,8 +346,10 @@ def start(discovery: dict, client: dict, *, redirect_uri: str, scope: str | None
         params["resource"] = discovery["resource"]
     if scope:
         params["scope"] = scope
-        if "offline_access" in scope.split():
+        if "offline_access" in scope.split() and prompt is None:
             params["prompt"] = "consent"  # OIDC requires consent for offline_access, as the SDK sends
+    if prompt:
+        params["prompt"] = prompt
     endpoint = _http_url(discovery["authorizationEndpoint"], "The sign-in server's endpoint")
     parts = urllib.parse.urlsplit(endpoint)
     query = "&".join(q for q in (parts.query, urllib.parse.urlencode(params)) if q)

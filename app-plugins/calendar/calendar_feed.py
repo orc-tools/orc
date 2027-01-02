@@ -6,8 +6,11 @@ import calendar as _calendar
 import html
 import re
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import chain, groupby, islice
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
+
+import bundled_python
 
 UTC = timezone.utc
 MAX_STEPS = 50_000
@@ -16,7 +19,7 @@ GUESTS_LIMIT = 50
 DESCRIPTION_LIMIT = 4000
 
 WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
-FREQUENCIES = ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
+FIXED_PERIODS = {"HOURLY": timedelta(hours=1), "DAILY": timedelta(days=1), "WEEKLY": timedelta(weeks=1)}
 
 # Outlook and Exchange export Windows zone names that zoneinfo does not know.
 WINDOWS_ZONES = {
@@ -106,7 +109,7 @@ class _Component:
 
 
 class _Rule:
-    __slots__ = ("freq", "interval", "count", "until", "byday", "bymonthday", "bymonth", "bysetpos", "wkst")
+    __slots__ = ("freq", "interval", "count", "until", "byday", "bymonthday", "bymonth", "bysetpos", "wkst", "clock")
 
 
 class _Event:
@@ -418,27 +421,47 @@ def _span(component, event, zones):
 
 
 def _parse_rule(value, event):
+    if len(value) > 4096:
+        return None
     parts = {}
     for chunk in value.split(";"):
         name, _, setting = chunk.partition("=")
         parts[name.strip().upper()] = setting.strip().upper()
-    if parts.get("FREQ") not in FREQUENCIES:
+    if parts.get("FREQ") not in (*FIXED_PERIODS, "MONTHLY", "YEARLY"):
         return None
 
-    def numbers(name):
-        out = []
-        for item in parts.get(name, "").split(","):
-            try:
-                out.append(int(item))
-            except ValueError:
-                pass
-        return [n for n in out if n]
+    def numbers(name, minimum, maximum):
+        if name not in parts:
+            return None
+        values = {int(item) for item in parts[name].split(",")}
+        if any(n < minimum or n > maximum or (minimum < 0 and not n) for n in values):
+            raise ValueError(name)
+        return sorted(values)
 
     rule = _Rule()
     rule.freq = parts["FREQ"]
-    rule.interval = max(1, (numbers("INTERVAL") or [1])[0])
-    count = numbers("COUNT")
-    rule.count = max(1, count[0]) if count else None
+    if event.all_day and rule.freq == "HOURLY":
+        return None
+    try:
+        rule.interval = int(parts.get("INTERVAL", "1"))
+        rule.count = int(parts["COUNT"]) if "COUNT" in parts else None
+        if not 1 <= rule.interval <= MAX_STEPS or (rule.count is not None and rule.count < 1):
+            return None
+        rule.bymonthday = numbers("BYMONTHDAY", -31, 31)
+        rule.bymonth = numbers("BYMONTH", 1, 12)
+        rule.bysetpos = numbers("BYSETPOS", -366, 366)
+        clock = time() if event.all_day else event.wall.time()
+        hours = None if event.all_day else numbers("BYHOUR", 0, 23)
+        minutes = None if event.all_day else numbers("BYMINUTE", 0, 59)
+        seconds = None if event.all_day else numbers("BYSECOND", 0, 59)
+        # dateutil builds the whole time set before yielding. Allow up to a
+        # minute-by-minute schedule, but not an 86,400-element product.
+        if len(hours or [0]) * len(minutes or [0]) * len(seconds or [0]) > 1440:
+            return None
+        rule.clock = dict(byhour=hours if rule.freq == "HOURLY" else hours or [clock.hour],
+                          byminute=minutes or [clock.minute], bysecond=seconds or [clock.second])
+    except ValueError:
+        return None
     rule.until = None
     if parts.get("UNTIL"):
         match = _DATE_TIME.match(parts["UNTIL"])
@@ -449,17 +472,17 @@ def _parse_rule(value, event):
                 y, mo, d, hh, mm, ss, z = match.groups()
                 wall = datetime(int(y), int(mo), int(d), int(hh), int(mm), min(int(ss or 0), 59))
                 rule.until = wall.replace(tzinfo=UTC) if z else _to_utc(wall, event.zone)
-        except ValueError:
+        except (ValueError, OverflowError):
             rule.until = None
-    rule.byday = []
+    rule.byday = set()
     for item in parts.get("BYDAY", "").split(","):
         match = _BYDAY.match(item.strip())
         if match:
             ordinal = int(match.group(1)) if match.group(1) else None
-            rule.byday.append((ordinal or None, WEEKDAYS[match.group(2)]))
-    rule.bymonthday = [n for n in numbers("BYMONTHDAY") if -31 <= n <= 31]
-    rule.bymonth = sorted({n for n in numbers("BYMONTH") if 1 <= n <= 12})
-    rule.bysetpos = numbers("BYSETPOS")
+            # dateutil indexes its weekday mask before testing the period bounds.
+            if ordinal and abs(ordinal) > (53 if rule.freq == "YEARLY" and not rule.bymonth else 5):
+                return None
+            rule.byday.add((ordinal or None, WEEKDAYS[match.group(2)]))
     rule.wkst = WEEKDAYS.get(parts.get("WKST", "MO"), 0)
     return rule
 
@@ -471,7 +494,8 @@ def _bound(event):
     rule = event.rule
     if rule is None:
         event.latest = max(_bounds(s, event.span)[1] for s in starts)
-    elif rule.until is None:
+    elif rule.until is None or rule.until.year == date.max.year:
+        # An end-of-time sentinel leaves no room for the slack below.
         event.latest = None
     else:
         if isinstance(rule.until, datetime) and not event.all_day:
@@ -620,18 +644,9 @@ def _emit(out, event, instant, key):
 
 
 def _occurrences(event, start, end):
-    instants = []
-    if event.rule is None:
-        instants.append(event.start)
-    else:
-        from_day, stop_day = _wall_window(event, start, end)
-        for instant in _series(event, from_day, stop_day):
-            if _bounds(instant, event.span)[0] >= end:
-                break
-            instants.append(instant)
-    instants.extend(event.rdates)
+    instants = _series(event, *_wall_window(event, start, end)) if event.rule else (event.start,)
     seen = set()
-    for instant in instants:
+    for instant in chain(instants, event.rdates):
         key = _key(instant)
         if key in seen or key in event.exkeys or not _overlaps(instant, event.span, start, end):
             continue
@@ -660,36 +675,33 @@ def _series(event, from_day, stop_day):
     yield event.start
     rule = event.rule
     produced = 1
-    if rule.count is not None and produced >= rule.count:
+    if rule.count == 1:
         return
-    first = event.wall
-    d0 = first if event.all_day else first.date()
-    clock = None if event.all_day else first.time()
-    anchor = d0 - timedelta(days=(d0.weekday() - rule.wkst) % 7) if rule.freq == "WEEKLY" else d0
-    # COUNT is relative to DTSTART, so only an uncounted series may jump ahead.
-    k = 0 if rule.count is not None else max(0, _period_index(rule, anchor, from_day) - 1)
-    for _ in range(MAX_STEPS):
-        try:
-            period_start, days = _period(rule, anchor, d0, k)
-        except (ValueError, OverflowError):
-            return
-        if period_start > stop_day:
-            return
-        for day in days:
-            wall = day if event.all_day else datetime.combine(day, clock)
-            if wall <= first:
+    rr = bundled_python.load("dateutil.rrule")
+    first = datetime.combine(event.wall, time()) if event.all_day else event.wall
+    # Count from DTSTART before removing exclusions. Only uncounted rules can seek.
+    lower = max(first, datetime.combine(from_day, time()))
+    upper = datetime.combine(stop_day, time.max)
+    expand = _fixed_matches if rule.freq in FIXED_PERIODS else _calendar_matches
+    try:
+        matches = expand(rr, rule, first, first if rule.count else lower, upper)
+        for match in islice(matches, MAX_STEPS):
+            if match <= first:
                 continue
-            try:
-                instant = wall if event.all_day else _to_utc(wall, event.zone)
-            except (ValueError, OverflowError):
+            if match > upper:
                 return
+            wall = match.date() if event.all_day else match
+            instant = wall if event.all_day else _to_utc(wall, event.zone)
             if _past_until(rule.until, wall, instant, event.all_day):
                 return
-            yield instant
+            if match >= lower:
+                yield instant
             produced += 1
-            if rule.count is not None and produced >= rule.count:
+            if produced == rule.count:
                 return
-        k += 1
+    except (ValueError, OverflowError):
+        # An unreachable hour or an out-of-range date invalidates only this rule.
+        return
 
 
 def _past_until(until, wall, instant, all_day):
@@ -700,46 +712,29 @@ def _past_until(until, wall, instant, all_day):
     return (wall if all_day else wall.date()) > until
 
 
-def _period_index(rule, anchor, target):
-    if rule.freq == "DAILY":
-        steps = (target - anchor).days
-    elif rule.freq == "WEEKLY":
-        steps = (target - anchor).days // 7
-    elif rule.freq == "MONTHLY":
-        steps = (target.year - anchor.year) * 12 + target.month - anchor.month
-    else:
-        steps = target.year - anchor.year
-    return steps // rule.interval
-
-
-def _period(rule, anchor, d0, k):
-    step = k * rule.interval
-    if rule.freq == "DAILY":
-        day = anchor + timedelta(days=step)
-        days = [day] if _day_matches(day, rule) else []
-        return day, _setpos(days, rule)
+def _fixed_matches(rr, rule, first, lower, upper):
+    """Seek in wall time. Apply potentially impossible date filters *after* limiting the scan."""
+    period = FIXED_PERIODS[rule.freq]
+    step = period * rule.interval
+    anchor = first.replace(minute=0, second=0)
+    if rule.freq != "HOURLY":
+        anchor = anchor.replace(hour=0)
+    weekdays = None
     if rule.freq == "WEEKLY":
-        week = anchor + timedelta(weeks=step)
-        weekdays = {wd for _, wd in rule.byday} or {d0.weekday()}
-        days = [week + timedelta(days=i) for i in range(7)]
-        days = [d for d in days if d.weekday() in weekdays and (not rule.bymonth or d.month in rule.bymonth)]
-        return week, _setpos(days, rule)
-    if rule.freq == "MONTHLY":
-        year, month = divmod(anchor.month - 1 + step, 12)
-        year, month = anchor.year + year, month + 1
-        days = [] if rule.bymonth and month not in rule.bymonth else _month_days(year, month, rule, d0)
-        return date(year, month, 1), _setpos(days, rule)
-    year = anchor.year + step
-    if rule.bymonth:
-        months = rule.bymonth
-    elif rule.bymonthday:
-        months = range(1, 13)
-    elif rule.byday:
-        return date(year, 1, 1), _setpos(_year_days(year, rule), rule)
-    else:
-        months = (d0.month,)
-    days = [d for month in months for d in _month_days(year, month, rule, d0)]
-    return date(year, 1, 1), _setpos(days, rule)
+        anchor -= timedelta(days=(first.weekday() - rule.wkst) % 7)
+        weekdays = {wd for _, wd in rule.byday} or {first.weekday()}
+    anchor += ((lower - anchor) // step) * step
+    # dateutil checks UNTIL only on a match. An empty rule (e.g. February 31)
+    # must not search to year 9999 while Calendar holds the feed lock.
+    candidates = rr.rrule(getattr(rr, rule.freq), dtstart=anchor, interval=rule.interval,
+                          until=upper + period, byweekday=weekdays, wkst=rule.wkst, **rule.clock)
+    matches = (wall for wall in islice(candidates, MAX_STEPS) if _day_matches(wall, rule))
+    if not rule.bysetpos:
+        yield from matches
+        return
+    for _, group in groupby(matches, lambda wall: (wall - anchor) // period):
+        times = list(group)
+        yield from sorted({times[p - 1 if p > 0 else p] for p in rule.bysetpos if abs(p) <= len(times)})
 
 
 def _day_matches(day, rule):
@@ -754,45 +749,25 @@ def _day_matches(day, rule):
     return True
 
 
-def _pick(matches, ordinal, into):
-    if ordinal is None:
-        into.update(matches)
-        return
-    index = ordinal - 1 if ordinal > 0 else ordinal
-    if -len(matches) <= index < len(matches):
-        into.add(matches[index])
-
-
-def _month_days(year, month, rule, d0):
-    length = _calendar.monthrange(year, month)[1]
-    picked = None
-    if rule.bymonthday:
-        picked = {n if n > 0 else length + n + 1 for n in rule.bymonthday}
-        picked = {n for n in picked if 1 <= n <= length}
-    if rule.byday:
-        first_weekday = date(year, month, 1).weekday()
-        by = set()
-        for ordinal, wd in rule.byday:
-            _pick(list(range(1 + (wd - first_weekday) % 7, length + 1, 7)), ordinal, by)
-        picked = by if picked is None else picked & by
-    if picked is None:
-        # Months without DTSTART's day (e.g. the 31st) are skipped, per RFC 5545.
-        picked = {d0.day} if d0.day <= length else set()
-    return [date(year, month, n) for n in sorted(picked)]
-
-
-def _year_days(year, rule):
-    jan1 = date(year, 1, 1)
-    length = 366 if _calendar.isleap(year) else 365
-    by = set()
-    for ordinal, wd in rule.byday:
-        _pick(list(range(1 + (wd - jan1.weekday()) % 7, length + 1, 7)), ordinal, by)
-    return [jan1 + timedelta(days=n - 1) for n in sorted(by)]
-
-
-def _setpos(days, rule):
-    if not rule.bysetpos:
-        return days
-    size = len(days)
-    chosen = {days[p - 1 if p > 0 else size + p] for p in rule.bysetpos if -size <= (p - 1 if p > 0 else p) < size}
-    return sorted(chosen)
+def _calendar_matches(rr, rule, first, lower, upper):
+    """Let dateutil select ordinals and positions within one month or year at a time."""
+    monthly = rule.freq == "MONTHLY"
+    months = rule.bymonth
+    monthdays = rule.bymonthday
+    weekdays = [rr.weekday(wd, ordinal) for ordinal, wd in rule.byday] or None
+    if not monthdays and not weekdays:
+        monthdays = [first.day]
+        if not monthly and not months:
+            months = [first.month]
+    step = rule.interval * (1 if monthly else 12)
+    anchor = first.year * 12 + (first.month - 1 if monthly else 0)
+    start = lower.year * 12 + lower.month - 1
+    anchor += ((start - anchor) // step) * step
+    # Even when a period has no matches, the next iteration must stop. Set
+    # dateutil's next period beyond MAXYEAR rather than relying on UNTIL.
+    single = date.max.year * (12 if monthly else 1)
+    for index in islice(range(anchor, upper.year * 12 + upper.month, step), MAX_STEPS):
+        year, month = divmod(index, 12)
+        yield from rr.rrule(getattr(rr, rule.freq), dtstart=datetime(year, month + 1, 1), interval=single,
+                            until=upper, bymonth=months, bymonthday=monthdays, byweekday=weekdays,
+                            bysetpos=rule.bysetpos, wkst=rule.wkst, **rule.clock)

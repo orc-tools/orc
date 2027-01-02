@@ -37,6 +37,7 @@ import time
 from collections import namedtuple
 from datetime import datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 try:
     import orc_crypto
@@ -119,7 +120,7 @@ NOTE_CUT = "cut: only its end is shown"
 # Kept back from a note's room when only its end fits.
 NOTE_CUT_KEY = ',"start":"%s"' % NOTE_CUT
 RUN_LISTED = 12
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
 DEFAULT_EFFORT = "medium"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/+\[\]-]{0,199}\Z")
@@ -140,12 +141,27 @@ PAGE_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"
               ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
               ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
               ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".aac": "audio/aac",
-              ".aif": "audio/aiff", ".aiff": "audio/aiff"}
+              ".aif": "audio/aiff", ".aiff": "audio/aiff",
+              ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf"}
+FONT_KINDS = tuple(kind for kind, served in PAGE_TYPES.items() if served.startswith("font/"))
 PAGE_FILE_MAX_BYTES = 5 * 1024 * 1024
+# A font rides inside the page itself (backend.py), so it is kept smaller.
+PAGE_FONT_MAX_BYTES = 600 * 1024
 # Where the pictures and videos the user attaches in the chat are kept,
 # beside the page so it can show them, and the most one ask carries.
 ATTACHMENTS = "attachments"
 ATTACHMENTS_MAX = 10
+# What a page shows of the project its vault is about, by its path there, and
+# where Orc keeps a copy of each beside the page, with how many and how much.
+PROJECT = "project"
+PROJECT_KEPT = 24
+PROJECT_KEPT_BYTES = 24 * 1024 * 1024
+PROJECT_TYPES = {kind: PAGE_FONT_MAX_BYTES if kind in FONT_KINDS else PAGE_FILE_MAX_BYTES
+                 for kind, served in PAGE_TYPES.items() if served.startswith(("image/", "font/"))}
+PROJECT_FILE = re.compile(r"""(?<![\w/.%%-])(?:\./)?%s/([^"'()<>\s\\?#]+?(?:%s))(?![\w.-])"""
+                          % (PROJECT, "|".join(map(re.escape, PROJECT_TYPES))), re.I)
+# A copy Orc made there: the file's name and the start of its hash.
+PROJECT_COPY = re.compile(r"%s/.+-[0-9a-f]{8}\.\w+" % PROJECT)
 # The most one file may hold to sync (vault_sync.py): the Worker keeps it in one D1 value.
 SYNC_FILE_MAX_BYTES = 1000000
 PAGE_FILES_MAX = 200
@@ -221,11 +237,15 @@ def _write(path, text, *, after_ns=0, key=None):
         raise
 
 
-def _read_bytes(path, *, key=None):
-    raw = Path(path).read_bytes()
-    if orc_crypto is not None and orc_crypto.is_encrypted_bytes(raw):
-        return orc_crypto.decrypt_bytes(raw, key, VAULT_DOMAIN)
-    return raw
+def _read_bytes(path, *, key=None, limit=None):
+    with open(path, "rb") as handle:
+        raw = handle.read(limit)
+        if orc_crypto is not None and orc_crypto.is_encrypted_bytes(raw):
+            # Even a prefix must come from a fully authenticated file.
+            if limit is not None:
+                raw += handle.read()
+            return orc_crypto.decrypt_bytes(raw, orc_crypto.file_read_key(key), VAULT_DOMAIN)[:limit]
+        return raw
 
 
 def _latest_note_mtime_ns(folder):
@@ -244,13 +264,19 @@ def _write_json(path, value, *, key=None):
     _write(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n", key=key)
 
 
-def _read_json(path, *, key=None):
+def _read_json(path, *, key=None, strict=False):
     try:
         raw = _read_bytes(path, key=key)
         value = json.loads(raw.decode("utf-8"))
         if orc_crypto is not None and orc_crypto.is_envelope(value):
-            value = orc_crypto.decrypt_json(value, key, VAULT_DOMAIN)
-    except (OSError, ValueError, UnicodeDecodeError):
+            value = orc_crypto.decrypt_json(value, orc_crypto.file_read_key(key), VAULT_DOMAIN)
+        if strict and not isinstance(value, dict):
+            raise ValueError("Expected an object")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        if strict:
+            raise VaultError(409, f"Cannot read {path.name}. Check your encryption key.", "unreadable") from error
         return None
     return value if isinstance(value, dict) else None
 
@@ -688,14 +714,17 @@ class Store:
 
     def _key(self):
         if callable(self.encryption_key):
-            return self.encryption_key()
+            try:
+                return self.encryption_key()
+            except (OSError, ValueError) as error:
+                raise VaultError(409, "Cannot read the encryption key.", "unreadable") from error
         return self.encryption_key if isinstance(self.encryption_key, (bytes, bytearray)) else None
 
-    def _rb(self, path):
-        return _read_bytes(path, key=self._key())
+    def _rb(self, path, *, limit=None):
+        return _read_bytes(path, key=self.encryption_key, limit=limit)
 
     def _rj(self, path):
-        return _read_json(path, key=self._key())
+        return _read_json(path, key=self.encryption_key)
 
     def _wj(self, path, value):
         _write_json(path, value, key=self._key())
@@ -831,8 +860,8 @@ class Store:
         found.sort(key=lambda item: placed.get(item["slug"], len(placed)))
         return found
 
-    def _order(self):
-        saved = (self._rj(self.root / STATE / ORDER) or {}).get("vaults")
+    def _order(self, *, key=None):
+        saved = (_read_json(self.root / STATE / ORDER, key=key or self.encryption_key) or {}).get("vaults")
         return [slug for slug in saved if isinstance(slug, str)] if isinstance(saved, list) else []
 
     def reorder(self, slugs):
@@ -848,7 +877,10 @@ class Store:
             unknown = [slug for slug in slugs if slug not in known]
             if unknown:
                 raise VaultError(404, "There is no vault called %s." % unknown[0])
-            self._wj(self.root / STATE / ORDER, {"vaults": slugs})
+            path = self.root / STATE / ORDER
+            key = self._key()
+            _read_json(path, key=key, strict=True)
+            _write_json(path, {"vaults": slugs}, key=key)
         return self.list()
 
     def detail(self, slug):
@@ -921,7 +953,7 @@ class Store:
     def _owns_box(self, folder):
         """Whether the page holds its own box, so Orc keeps its own out of the way."""
         try:
-            start = self._rb(folder / PAGE / PAGE_INDEX)[:OWN_BOX_READ].decode("utf-8", "replace")
+            start = self._rb(folder / PAGE / PAGE_INDEX, limit=OWN_BOX_READ).decode("utf-8", "replace")
         except (OSError, ValueError):
             return False
         return any(OWN_BOX_NAME.search(tag) and OWN_BOX_CONTENT.search(tag) for tag in OWN_BOX_MARK.findall(start))
@@ -1000,6 +1032,50 @@ class Store:
                 self._touch(folder)
         return placed
 
+    def keep_project_files(self, slug, find):
+        """Copy beside the page, into page/project/, each picture and font the
+        page shows by its path in its project, and point the page at the copy:
+        it then looks the same on another computer and once the repo moves on.
+        ``find(path)`` is the full path of one there, or None. A copy the page
+        no longer shows goes; Undo has its own."""
+        with self._locked():
+            folder = self._folder(slug)
+            try:
+                index = self._inside(folder, "%s/%s" % (PAGE, PAGE_INDEX))
+                directory = self._inside(folder, "%s/%s" % (PAGE, PROJECT))
+                text = self._rb(index).decode("utf-8")
+            except (OSError, ValueError, VaultError):
+                return
+            places, room = {}, PROJECT_KEPT_BYTES
+
+            def keep(match):
+                nonlocal room
+                path = unquote(html.unescape(match[1]))
+                if path not in places:
+                    if SEGMENT.fullmatch(path) and (directory / path).is_file():
+                        places[path] = path
+                        return match[0]
+                    source = find(path)
+                    try:
+                        data = Path(source).read_bytes() if source and len(places) < PROJECT_KEPT else None
+                    except OSError:
+                        data = None
+                    if data is None or len(data) > room:
+                        return match[0]
+                    room -= len(data)
+                    stem, kind = os.path.splitext(os.path.basename(path))
+                    places[path] = "%s-%s%s" % (re.sub(r"[^A-Za-z0-9]+", "-", stem).strip("-")[:60] or "file",
+                                                hashlib.sha256(data).hexdigest()[:8], kind.lower())
+                    _write(directory / places[path], data)
+                return "%s/%s" % (PROJECT, places[path])
+
+            shown = PROJECT_FILE.sub(keep, text)
+            if shown != text:
+                _write(index, shown)
+            for path, _stat in self._page_files(folder):
+                if PROJECT_COPY.fullmatch(path) and path.removeprefix(PROJECT + "/") not in places.values():
+                    (folder / PAGE / path).unlink(missing_ok=True)
+
     # ---------- Settings: what Orc acts on, kept where the page's builder cannot write ----------
 
     def _state(self, slug):
@@ -1011,7 +1087,11 @@ class Store:
 
     def page_state(self, slug):
         """What the page last saved about itself: text under names."""
-        saved = (self._rj(self._state(slug) / PAGE_STATE) or {}).get("values")
+        return self._page_values(self._rj(self._state(slug) / PAGE_STATE))
+
+    @staticmethod
+    def _page_values(data):
+        saved = (data or {}).get("values")
         if not isinstance(saved, dict):
             return {}
         return {key: value for key, value in saved.items() if isinstance(key, str) and isinstance(value, str)}
@@ -1028,7 +1108,9 @@ class Store:
             if value is not None and not isinstance(value, str):
                 raise invalid("A saved value is text or null.")
         with self._locked():
-            values = self.page_state(slug)
+            path = self._state(slug) / PAGE_STATE
+            encryption_key = self._key()
+            values = self._page_values(_read_json(path, key=encryption_key, strict=True))
             for key, value in changes.items():
                 if value is None:
                     values.pop(key, None)
@@ -1036,7 +1118,7 @@ class Store:
                     values[key] = value
             if len(json.dumps(values, ensure_ascii=False).encode("utf-8")) > PAGE_STATE_MAX_BYTES:
                 raise VaultError(413, "The page saves more than %s." % _size(PAGE_STATE_MAX_BYTES), "page_state_full")
-            self._wj(self._state(slug) / PAGE_STATE, {"values": values})
+            _write_json(path, {"values": values}, key=encryption_key)
         return values
 
     def set_live(self, slug, data):
@@ -1091,7 +1173,7 @@ class Store:
                 found = self._composes(item)
                 if found:
                     return found
-                raise VaultError(404, "Orc has nothing to start a conversation with for that item.")
+                raise VaultError(404, "Orc has nothing to start a run with for that item.")
         raise VaultError(404, "That item is no longer on this page.")
 
     def _read_settings(self, slug):
@@ -1364,7 +1446,11 @@ class Store:
             target.mkdir(parents=True, mode=0o700)
             for path, _stat in files:
                 (target / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(folder / PAGE / path, target / path)
+                # A project's pictures are heavy and never change once kept, so each step back shares them.
+                try:
+                    (os.link if path.startswith(PROJECT + "/") else shutil.copy2)(folder / PAGE / path, target / path)
+                except OSError:
+                    shutil.copy2(folder / PAGE / path, target / path)
             for old in self._snapshots(slug)[:-SNAPSHOTS_KEPT]:
                 shutil.rmtree(self._state(slug) / SNAPSHOTS / old, ignore_errors=True)
         return name

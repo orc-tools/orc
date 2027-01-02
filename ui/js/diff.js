@@ -1,4 +1,6 @@
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
+import { flip, offset } from '../vendor/orc-ds.min.js';
+import { placeFixed, safePadding } from './floating.js';
 import { renderTextPreview } from './text-preview.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
 // Diff and Markdown renderers shared by the artifact reader and side panels.
@@ -17,7 +19,7 @@ const COPIED_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden=
 import { filePathParts as diffPathParts, mediaKind } from './chat-timeline.js';
 import { mediaUrl } from './assets-state.js';
 import { clipPlayback, onClipChange, stopClips } from './clip-player.js';
-import { $, announce, esc, fileUrl, submitChord } from './core.js';
+import { $, announce, esc, fileUrl, showToast, submitChord } from './core.js';
 import { forgetUndoGroup, offerUndo } from './undo-history.js';
 // ---------- Diff view (@pierre/diffs) ----------
 // diff.patch is parsed and painted by @pierre/diffs, vendored as
@@ -919,7 +921,7 @@ function diffBindFileActions(c) {
     button.addEventListener('click', async () => {
       let ok = true;
       try { await navigator.clipboard.writeText(button.dataset.path); } catch (err) { ok = false; }
-      if (!ok) return announce('Copy failed');
+      if (!ok) return showToast('Copy failed');
       button.innerHTML = COPIED_ICON;
       button.classList.add('is-copied');
       announce(`Copied path ${button.dataset.path}`);
@@ -1343,10 +1345,11 @@ function diffBindReview(c, files) {
   const lineOf = node => (node.nodeType === 1 ? node : node.parentElement)?.closest('[data-line]');
   const readSelection = () => {
     const selection = document.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
-    if (!selection.toString().trim()) return null;
+    // WebKit can report the document selection as collapsed even when the
+    // composed range inside the file's shadow root spans several characters.
+    if (!selection?.rangeCount || !selection.toString().trim()) return null;
     const range = composedRange(selection);
-    if (!range) return null;
+    if (!range || range.collapsed) return null;
     const startLine = lineOf(range.startContainer), endLine = lineOf(range.endContainer);
     if (!startLine || !endLine) return null;
     // a selection crossing files or sides has no single anchor — ignore it
@@ -1384,7 +1387,7 @@ function diffBindReview(c, files) {
     // whole lines are already highlighted in the diff above the composer, so
     // only a selection narrower than its lines needs quoting
     const partial = diffSelectionIsPartial(lines, cellTexts);
-    return { file, targets, quote: partial ? quote : '', rect: range.getBoundingClientRect() };
+    return { file, targets, quote: partial ? quote : '', range };
   };
   const hideSelectionTrigger = () => {
     // hiding a focused control drops focus to <body> — hand it back to the
@@ -1394,17 +1397,17 @@ function diffBindReview(c, files) {
     }
     selectionTrigger.hidden = true; selectionFile = null; selectionTargets = []; selectionQuote = '';
   };
-  const refreshSelectionTrigger = () => {
+  const refreshSelectionTrigger = (resize = false) => {
+    if (resize && selectionTrigger.hidden) return;
     const found = readSelection();
     if (!found) return hideSelectionTrigger();
     const wasHidden = selectionTrigger.hidden;
     selectionFile = found.file; selectionTargets = found.targets; selectionQuote = found.quote;
     selectionTrigger.hidden = false;
-    // measure after unhiding: the label is variable-width, so a hardcoded
-    // clamp clips the control at large text sizes
-    const width = selectionTrigger.offsetWidth, height = selectionTrigger.offsetHeight;
-    selectionTrigger.style.top = `${Math.max(6, Math.min(found.rect.bottom + 6, window.innerHeight - height - 6))}px`;
-    selectionTrigger.style.left = `${Math.max(6, Math.min(found.rect.left, window.innerWidth - width - 6))}px`;
+    const padding = safePadding(6);
+    placeFixed(found.range, selectionTrigger, {
+      padding, middleware: [offset(6), flip({ padding, crossAxis: false, flipAlignment: false })],
+    });
     if (wasHidden) announce('Comment on selection available');
   };
   // every listener goes through these module-level handles, so a rebind
@@ -1436,6 +1439,9 @@ function diffBindReview(c, files) {
 // text that moved — hide it instead of chasing the selection
 let diffHideSelectionTrigger = null, diffRefreshSelectionTrigger = null;
 window.addEventListener('scroll', () => diffHideSelectionTrigger?.(), true);
+window.visualViewport?.addEventListener('scroll', () => diffHideSelectionTrigger?.());
+window.addEventListener('resize', () => diffRefreshSelectionTrigger?.(true));
+window.visualViewport?.addEventListener('resize', () => diffRefreshSelectionTrigger?.(true));
 
 // the library paints the rows into the host, which has to be its own
 // <diffs-container> element: that is what adopts its core stylesheet into

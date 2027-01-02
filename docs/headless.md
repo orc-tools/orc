@@ -26,7 +26,10 @@ If the shell cannot find Orc, run `export PATH="$HOME/.local/bin:$PATH"`.
    sudo apt install git curl procps openssh-client openssl   # Debian, Ubuntu
    ```
 
-2. Skip this step after quick start. For a manual install from a checkout, run:
+2. Skip this step after quick start. For a manual install from the private
+   development checkout, first install Node.js and run `pnpm install --frozen-lockfile`
+   to provide esbuild. Public releases already include the compiled UI. From
+   either checkout, run:
 
    ```bash
    ./install.sh

@@ -1,6 +1,6 @@
 
 import { chatComposerReady, draftInChat, focusChatComposer } from './panel-navigation.js';
-import { $, runs, runById, announce, holdInert, toast } from './core.js';
+import { $, runs, runById, announce, holdInert, showToast, toast } from './core.js';
 import { canChangeScreen, changeScreen } from './screen-change.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { terminalTree, terminalTreeRows } from './terminal-tree.js';
@@ -1152,7 +1152,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
     const data = res ? await res.json().catch(() => ({})) : {};
     if (built !== generation) return null;
     if (!res?.ok) {
-      announce(data.error || `${providerLabel()} did not answer.`);
+      showToast(data.error || `${providerLabel()} did not answer.`);
       return null;
     }
     if (Array.isArray(data.tabs)) setHerdrState(data);
@@ -1292,7 +1292,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
           ? `/runs/${encodeURIComponent(owner.runId)}/terminal?tab=${tab.index}`
           : `/terminal?project=${encodeURIComponent(owner.path)}&tab=${tab.index}`, { method: 'DELETE' });
       } catch {}
-      if (!res || !res.ok) announce(`Could not end ${tabLabel(tab)}.`);
+      if (!res || !res.ok) showToast(`Could not end ${tabLabel(tab)}.`);
     }
     if (nothingLeft()) {
       // Nothing left: hide, and let the next open start from the defaults.
@@ -1901,7 +1901,7 @@ export function openTerminalTab(detail) { return terminalOpenTab(detail); }
       const text = await navigator.clipboard.readText();
       if (text) tab.term.paste(text);
     } catch {
-      announce('Could not read the clipboard.');
+      showToast('Could not read the clipboard.');
     }
     tab.term.focus();
   });

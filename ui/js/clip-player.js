@@ -41,12 +41,13 @@ export function clipPreferences() {
 export function clipPlayback(runId, owner) {
   if (!current || current.runId !== runId || (owner && current.owner !== owner)) return null;
   const { media } = current;
+  const offset = current.timeline?.timeOffset || 0;
   return {
     path: current.paths[current.index], index: current.index, count: current.paths.length,
     paused: current.paused, media,
     custom: Boolean(current.custom),
-    time: current.pendingAt ?? (media?.currentTime || 0),
-    duration: Number.isFinite(media?.duration) ? media.duration : null,
+    time: current.pendingAt ?? (media?.currentTime || 0) + offset,
+    duration: Number.isFinite(media?.duration) ? media.duration + offset : null,
     volume: media ? (media.volume ?? preferredVolume) : preferredVolume,
     muted: media ? Boolean(media.muted) : preferredMuted,
     playbackRate: media ? (media.playbackRate ?? preferredRate) : preferredRate,
@@ -70,12 +71,12 @@ export function playClips(runId, paths, urlFor, { index = 0, at = 0, paused = fa
   advance(current);
 }
 
-export function playCustomMedia(runId, path, media, { owner = null, paused = false, onStop = null } = {}) {
+export function playCustomMedia(runId, path, media, { owner = null, paused = false, timeline = null, onStop = null } = {}) {
   stopClips({ quiet: true });
   lastError = null;
   const playback = {
     runId, owner, paths: [path], urlFor: null, index: 0, media,
-    paused, pendingAt: null, failed: [], custom: true, onStop,
+    paused, pendingAt: null, failed: [], custom: true, timeline, onStop,
   };
   current = playback;
   applyPreferences(media);
@@ -139,21 +140,21 @@ export function setClipsPaused(paused) {
   notify();
 }
 
-function maxSeekable(media) {
-  if (Number.isFinite(media.duration)) return media.duration;
-  if (media.seekable?.length) return media.seekable.end(media.seekable.length - 1);
-  return Infinity;
+// A live window may start partway through the recording. Its offset is
+// known only once the first fragment arrives, even for an earlier seek.
+function mediaTime(playback, seconds) {
+  const { media } = playback;
+  const end = Number.isFinite(media.duration) ? media.duration
+    : media.seekable?.length ? media.seekable.end(media.seekable.length - 1) : Infinity;
+  return Math.max(0, Math.min(seconds - (playback.timeline?.timeOffset || 0), end));
 }
 
 export function seekClip(seconds) {
   if (!current?.media) return;
   current.preview?.stop();
   const { media } = current;
-  const end = maxSeekable(media);
-  const at = Math.max(0, Math.min(seconds, end));
-  // Before its metadata a clip can't seek; it starts there once it can.
-  if (media.readyState >= 1) media.currentTime = at;
-  else current.pendingAt = at;
+  if (media.readyState >= 1) media.currentTime = mediaTime(current, seconds);
+  else current.pendingAt = Math.max(0, seconds);
   notifyTime();
 }
 
@@ -192,8 +193,7 @@ export function stepClipFrame(deltaFrames, fps = 30) {
   if (!current?.media) return;
   const deltaSeconds = frameSeconds(deltaFrames, fps);
   if (!current.paused) setClipsPaused(true);
-  const baseTime = current.pendingAt ?? (current.media.currentTime || 0);
-  seekClip(baseTime + deltaSeconds);
+  seekClip(clipPlayback(current.runId).time + deltaSeconds);
 }
 
 // A review loop belongs to the mounted player. A seek, pause or change of
@@ -263,7 +263,7 @@ function bindMediaEvents(playback, media, live, onEnded, onError) {
   media.addEventListener('loadedmetadata', () => {
     if (!live()) return;
     applyPreferences(media);
-    if (playback.pendingAt !== null) media.currentTime = playback.pendingAt;
+    if (playback.pendingAt !== null) media.currentTime = mediaTime(playback, playback.pendingAt);
     playback.pendingAt = null;
     notify();
   });

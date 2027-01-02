@@ -2,7 +2,7 @@
 import { settleWithScene } from './filters.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 import { loadStyles } from './lazy-css.js';
-import { readWalkthroughSummary, slidePicture, walkthroughKey, walkthroughSlides } from './qa-launch.js';
+import { currentQaSummary, readWalkthroughSummary, slidePicture, walkthroughKey, walkthroughSlides } from './qa-launch.js';
 import { resolvePrUrls } from './pr-badge.js';
 import { prBodyPaths } from './pr-panel-state.js';
 import { readEvidence } from './ship-offer.js';
@@ -121,28 +121,45 @@ export function syncChatOutcome(view, busy, repaint, steps, details, deploy) {
     return found && { ...found, summary: summaryText(found.summary) };
   }, repaint, same ? view.resultText?.value : null);
   const pictures = view.resultPictures = loadResult(view.resultPictures, tour && JSON.stringify([gate, tour]),
-    signal => readWalkthroughSummary(run.id, signal), repaint, same ? view.resultPictures?.value : null);
+    signal => readWalkthroughSummary(run, signal), repaint, (same && view.resultPictures?.value) || currentQaSummary(run));
+  // Fetched beside the summary, so the pictures follow the messages closely.
+  if (tour && !cards) loadCards();
   view.resultGate = gate;
   const hasPictures = pictures?.value && walkthroughSlides(pictures.value).some(slidePicture);
   const card = hasPictures ? pictureCard(view, pictures.value, repaint) : null;
   if (!card) dropPictures(view);
   // The pictures say what changed, so they stand in for the description's
   // summary. It waits for them, unless they are slow to come back.
-  const waiting = pictures && !pictures.value && !pictures.failed;
+  const waiting = pictures && (pictures.value ? hasPictures && !cards && !cardsFailed : !pictures.failed);
   renderResult(host, line, card || waiting ? '' : evidence?.value?.summary, card);
+  holdOpening(view, waiting || card?.node.classList.contains('changes-tour-loading'));
   return !host.hidden;
+}
+
+// The pictures push the last messages up, so a Chat that has just opened shows
+// both at once. Pictures slow to arrive don't keep the messages waiting.
+const OPENING_MS = 400;
+function holdOpening(view, waiting) {
+  if (view.openingDone || !view.session.loaded) return;
+  if (!waiting) {
+    view.openingDone = true;
+    clearTimeout(view.openingTimer);
+  } else view.openingTimer ??= setTimeout(() => holdOpening(view, false), OPENING_MS);
+  view.scroller.style.opacity = view.openingDone ? '' : '0';
 }
 
 // The card's code and styles are Pull request's own, fetched for the first run
 // that has pictures.
-let cards = null, cardsLoading = null;
+let cards = null, cardsLoading = null, cardsFailed = false;
 const loadCards = () => cardsLoading ??= Promise.all([import('./changes-walkthrough.js'), loadStyles(['/qa-tab.css', '/diff-panel.css'])])
-  .then(([module]) => { cards = module; }, () => { cardsLoading = null; });
+  .then(([module]) => { cards = module; }, () => { cardsLoading = null; cardsFailed = true; });
 
 // The build's pictures, or null when there are none to show yet.
 function pictureCard(view, data, repaint) {
   if (!cards) {
-    loadCards().then(() => { if (cards) repaint(); });
+    // The first failure repaints too, for the summary to stand in.
+    const failedBefore = cardsFailed;
+    loadCards().then(() => { if (cards || !failedBefore) repaint(); });
     return null;
   }
   const pictures = cards.walkthroughPictures(view.run, data);
@@ -158,6 +175,7 @@ function pictureCard(view, data, repaint) {
   if (!height) card.node.classList.add('changes-tour-loading');
   card.ready.then(() => {
     card.node.classList.remove('changes-tour-loading');
+    if (view.resultCard === card) holdOpening(view, false);
     if (held && view.resultCard === card && document.activeElement === document.body) card.takeFocus(held);
   });
   return card;
@@ -203,8 +221,7 @@ export function doneBarHtml() {
     <div class="chat-done-copy">
       <div class="chat-done-head">
         <p class="chat-done-say"></p>
-        <span class="chat-done-sep" aria-hidden="true">·</span>
-        <span class="chat-done-stages" aria-label="Finish stages"><span class="chat-stage-done">Built</span><span aria-hidden="true">→</span><span class="chat-stage-current" aria-current="step">Delivered</span><span aria-hidden="true">→</span><span>Settled</span></span>
+        <span class="chat-done-stages" aria-label="Finish stages"><span class="chat-done-sep" aria-hidden="true"></span><span class="chat-stage-done">Built</span><span aria-hidden="true">→</span><span class="chat-stage-current" aria-current="step">Delivered</span><span aria-hidden="true">→</span><span>Settled</span></span>
       </div>
       <p class="chat-done-note"></p>
     </div>
@@ -257,7 +274,6 @@ export function syncDoneBar(done, run, { kind, review, push, body, awaitingMerge
     !review && stale].filter(Boolean).join(' ');
   const text = done.querySelector('.chat-done-say');
   if (text.textContent !== say) text.textContent = say;
-  done.querySelector('.chat-done-sep').hidden = !showStages;
   done.querySelector('.chat-done-stages').hidden = !showStages;
   const stage = done.querySelector('.chat-stage-current');
   const stageLabel = isMerged(meta) ? 'Merged' : 'Delivered';

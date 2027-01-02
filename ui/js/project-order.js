@@ -4,6 +4,8 @@
 import { normPath } from './config-data.js';
 import { $, announce, esc, setSidebarProjectOrder } from './core.js';
 import { focusControl, keepProjectIcons, projectIconHtml, renderList } from './filters.js';
+import { loadStyle } from './lazy-css.js';
+import { bindReorder } from './reorder.js';
 import { projectName, projectOrderFromConfigPayload, syncSettingsUi } from './settings-state.js';
 
 const ICON_UP = '<svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M204.24,116.24a6,6,0,0,1-8.48,0L134,54.49V216a6,6,0,0,1-12,0V54.49L60.24,116.24a6,6,0,0,1-8.48-8.48l72-72a6,6,0,0,1,8.48,0l72,72A6,6,0,0,1,204.24,116.24Z"/></svg>';
@@ -33,7 +35,7 @@ export function moveProjectKey(keys, key, to) {
 function rowHtml(project, index, count) {
   const key = projectKey(project);
   const name = projectName(project);
-  return `<li class="project-order-row" data-key="${esc(key)}" draggable="true">
+  return `<li class="project-order-row" data-key="${esc(key)}">
     <span class="project-order-grip" title="Drag to reorder">${ICON_GRIP}</span>
     ${projectIconHtml(project.path, name)}
     <span class="project-order-name"><strong>${esc(name)}</strong><span class="project-order-path" translate="no">${esc(project.path)}</span></span>
@@ -60,7 +62,8 @@ async function load() {
     const res = await fetch('/api/config', { cache: 'no-store', headers: { 'X-Orc-Config-Scope': 'slim' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    state = { config: data.config || {}, configMtime: data.configMtime, projects: Array.isArray(data.projects) ? data.projects : [] };
+    const projects = Array.isArray(data.projects) ? data.projects : [];
+    state = { config: data.config || {}, configMtime: data.configMtime, projects, saved: projects };
     status.textContent = '';
   } catch {
     state = null;
@@ -74,6 +77,7 @@ async function save() {
   if (saving) { saveQueued = true; return; }
   saving = true;
   saveQueued = false;
+  const projects = state.projects;
   const config = { ...state.config, ui: { ...(state.config.ui || {}), projectOrder: state.projects.map(project => normPath(projectKey(project))) } };
   status.textContent = 'Saving…';
   try {
@@ -86,19 +90,23 @@ async function save() {
       saveQueued = false;
       await load();
       status.textContent = 'Settings changed somewhere else, so the list reloaded. Move the project again.';
-    } else if (!res.ok) {
-      status.textContent = 'Could not save the order. Move a project again to retry.';
     } else {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
       // Settings' own project list stays sorted by activity.
       syncSettingsUi({ projectOrder: config.ui.projectOrder }, { baseMtime: state.configMtime, configMtime: body.configMtime });
       state.config = config;
       state.configMtime = body.configMtime;
-      setSidebarProjectOrder(projectOrderFromConfigPayload(state));
+      state.saved = projects;
+      setSidebarProjectOrder(projectOrderFromConfigPayload({ projects }));
       renderList();
       status.textContent = '';
     }
   } catch {
+    if (!saveQueued && state) {
+      state.projects = state.saved;
+      render();
+    }
     status.textContent = 'Could not save the order. Move a project again to retry.';
   } finally {
     saving = false;
@@ -119,9 +127,10 @@ function move(key, to) {
 }
 
 async function openProjectOrderDialog() {
-  state = null;
+  await loadStyle('/project-order.css');
   dialog.open = true;
-  await load();
+  // Reopening while a write is in flight must not replace its base or queue.
+  if (!saving) await load();
   const first = list.querySelector('button:not(:disabled)');
   if (first) first.focus();
   else focusControl($('project-order-done'));
@@ -134,63 +143,20 @@ document.addEventListener('click', event => {
 });
 $('project-order-done').onclick = () => { dialog.open = false; };
 
-// Shared arrow-button and drag-to-reorder wiring for #project-order-list.
-export function wireOrderList({ list: listEl, rowSelector, getKeys, move: onMove, render: onRender }) {
-  let dragKey = null;
-  listEl.addEventListener('click', event => {
-    const button = event.target.closest('button[data-move]');
-    const row = button && button.closest(rowSelector);
-    const keys = row && getKeys();
-    if (!row || !keys) return;
-    const key = row.dataset.key;
-    const delta = Number(button.dataset.move);
-    const from = keys.indexOf(key);
-    if (!onMove(key, from + delta)) return;
-    // The list re-rendered: keep focus on the same item's control, or its
-    // other arrow when this one just became disabled at an end of the list.
-    const moved = [...listEl.querySelectorAll(rowSelector)].find(el => el.dataset.key === key);
-    const same = moved && moved.querySelector(`button[data-move="${delta}"]`);
-    (same && !same.disabled ? same : moved && moved.querySelector(`button[data-move="${-delta}"]`))?.focus();
-  });
+list.addEventListener('click', event => {
+  const button = event.target.closest('button[data-move]');
+  const row = button?.closest('.project-order-row');
+  if (!row || !state) return;
+  const delta = Number(button.dataset.move);
+  const to = state.projects.map(projectKey).indexOf(row.dataset.key) + delta;
+  if (!move(row.dataset.key, to)) return;
+  // At either end the other arrow is the only one still enabled.
+  const moved = list.children[to];
+  (moved.querySelector(`[data-move="${delta}"]:enabled`) || moved.querySelector('button:enabled'))?.focus();
+});
 
-  // Drag to reorder: the drop lands above or below the row under the pointer.
-  listEl.addEventListener('dragstart', event => {
-    const row = event.target.closest(rowSelector);
-    if (!row) return;
-    dragKey = row.dataset.key;
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', dragKey);
-    row.classList.add('dragging');
-  });
-  listEl.addEventListener('dragover', event => {
-    const row = event.target.closest(rowSelector);
-    if (!dragKey || !row) return;
-    event.preventDefault();
-    const after = event.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
-    listEl.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'));
-    row.classList.add(after ? 'drop-after' : 'drop-before');
-  });
-  listEl.addEventListener('drop', event => {
-    const row = event.target.closest(rowSelector);
-    const keys = row && getKeys();
-    if (!dragKey || !row || !keys) return;
-    event.preventDefault();
-    const key = dragKey;
-    dragKey = null;
-    const without = keys.filter(other => other !== key);
-    const target = without.indexOf(row.dataset.key) + (row.classList.contains('drop-after') ? 1 : 0);
-    if (row.dataset.key === key || !onMove(key, target)) onRender();
-  });
-  listEl.addEventListener('dragend', () => {
-    dragKey = null;
-    listEl.querySelectorAll('.dragging, .drop-before, .drop-after').forEach(el => el.classList.remove('dragging', 'drop-before', 'drop-after'));
-  });
-}
-
-wireOrderList({
-  list,
-  rowSelector: '.project-order-row',
-  getKeys: () => (state ? state.projects.map(projectKey) : null),
-  move,
-  render,
+bindReorder(dialog, {
+  list: '#project-order-list', item: '.project-order-row',
+  handle: '.project-order-grip, .project-order-name, .project-icon', touch: '.project-order-grip',
+  drop: ({ row, to }) => move(row.dataset.key, to),
 });

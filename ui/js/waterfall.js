@@ -38,7 +38,7 @@ function statusText(entry) {
   const data = entry.data;
   if (entry.failed) return data?.turns?.length
     ? 'The waterfall could not be refreshed. These steps may be out of date.'
-    : 'The waterfall could not be read. Reopen Run settings to try again.';
+    : 'The waterfall could not be read. Orc keeps trying.';
   if (data.unavailable) return data.unavailable;
   if (!data.turns.length) return 'Nothing to chart yet. The first turn will appear here.';
   return '';
@@ -479,8 +479,9 @@ async function load(current, request) {
       current.update(() => paint({ animate: first && !failed }));
     }
   }
-  // An idle run whose workers are still going is watched as a working one is.
-  const wait = data?.more ? MORE_REFRESH_MS : data?.live || data?.watching ? LIVE_REFRESH_MS : 0;
+  // An idle run whose workers are still going is watched as a working one is,
+  // and a read that failed goes again.
+  const wait = data?.more ? MORE_REFRESH_MS : !data || data.live || data.watching ? LIVE_REFRESH_MS : 0;
   if (wait) current.timer = setTimeout(() => { if (view === current && current.root.isConnected) load(current); }, wait);
 }
 

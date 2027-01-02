@@ -1,7 +1,5 @@
 """Bounded JSON-RPC client for Codex's local Unix WebSocket control socket."""
 
-import base64
-import hashlib
 import json
 import os
 import re
@@ -9,7 +7,6 @@ from pathlib import Path
 import socket
 import selectors
 import subprocess
-import struct
 import threading
 import time
 
@@ -111,103 +108,63 @@ class Client:
         codex_home = Path(home) if home is not None else Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
         self.path = path or codex_home / "app-server-control/app-server-control.sock"
         self.sock = None
-        self.stream = None
         self.sequence = 0
         self.deadline = time.monotonic() + WINDOW_SECONDS
         self.quiet = QUIET_SECONDS
 
     def __enter__(self):
+        from websocket_protocol import Protocol
+
         try:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(QUIET_SECONDS)
             self.sock.connect(str(self.path))
-            self.stream = self.sock.makefile("rb")
-            key = base64.b64encode(os.urandom(16)).decode()
-            self.sock.sendall(("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "
-                + key + "\r\n\r\n").encode())
-            status = self.stream.readline(4096)
-            headers = {}
-            for _ in range(32):
-                line = self.stream.readline(4096)
-                if line == b"\r\n":
-                    break
-                name, _, value = line.decode().partition(":")
-                headers[name.lower()] = value.strip()
-            expected = base64.b64encode(hashlib.sha1((key +
-                "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-            if b" 101 " not in status or headers.get("sec-websocket-accept") != expected:
-                raise RpcError("Codex did not accept the local connection")
+            self.protocol = Protocol(self.read, self.sock.sendall, limit=LIMIT)
+            try:
+                self.protocol.upgrade("/", lines=32, line_size=4096)
+            except ConnectionError as error:
+                raise RpcError("Codex did not accept the local connection") from error
             self.call("initialize", {"clientInfo": {"name": "orc_questions", "version": "1"},
                                      "capabilities": {"experimentalApi": True}})
-            self.send(1, json.dumps({"method": "initialized", "params": {}}).encode())
+            self.send(json.dumps({"method": "initialized", "params": {}}))
             return self
-        except Exception:
+        except BaseException:
             self.__exit__(None, None, None)
             raise
 
     def __exit__(self, *_):
-        if self.stream:
-            self.stream.close()
         if self.sock:
             self.sock.close()
 
-    def send(self, opcode, payload):
-        size = len(payload)
-        if size > LIMIT:
+    def send(self, text):
+        if len(text.encode()) > LIMIT:
             raise RpcError("Codex message exceeds the local transport limit")
-        head = bytes([0x80 | opcode])
-        if size < 126:
-            head += bytes([0x80 | size])
-        elif size < 65536:
-            head += b"\xfe" + struct.pack("!H", size)
-        else:
-            head += b"\xff" + struct.pack("!Q", size)
-        mask = os.urandom(4)
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+        self.protocol.send(text)
 
     def read(self, size):
-        self.sock.settimeout(max(0.01, min(self.quiet, self.deadline - time.monotonic())))
-        data = self.stream.read(size)
-        if len(data) != size:
-            raise RpcError("Codex closed the local connection")
-        return data
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise RpcTimeout("Codex did not acknowledge the request in time")
+        self.sock.settimeout(max(0.01, min(self.quiet, remaining)))
+        return self.sock.recv(size)
 
     def receive(self):
-        message = bytearray()
-        started = False
-        while time.monotonic() < self.deadline:
-            head = self.read(2)
-            size, opcode = head[1] & 127, head[0] & 15
-            if size == 126:
-                size = struct.unpack("!H", self.read(2))[0]
-            elif size == 127:
-                size = struct.unpack("!Q", self.read(8))[0]
-            if head[1] & 128 or head[0] & 112 or size + len(message) > LIMIT:
-                raise RpcError("Invalid Codex WebSocket frame")
-            body = self.read(size)
-            if opcode >= 8 and (not head[0] & 128 or size > 125):
-                raise RpcError("Invalid Codex WebSocket control frame")
-            if opcode == 8:
-                raise RpcError("Codex closed the local connection")
-            if opcode == 9:
-                self.send(10, body)
-                continue
-            if opcode == 10:
-                continue
-            if opcode not in (0, 1):
-                raise RpcError("Unexpected Codex WebSocket message")
-            if (opcode == 0 and not started) or (opcode == 1 and started):
-                raise RpcError("Invalid Codex WebSocket continuation")
-            started = True
-            message.extend(body)
-            if head[0] & 128:
-                return json.loads(message)
-        raise RpcTimeout("Codex did not acknowledge the request in time")
+        if time.monotonic() >= self.deadline:
+            raise RpcTimeout("Codex did not acknowledge the request in time")
+        try:
+            opcode, body = self.protocol.recv()
+        except EOFError as error:
+            raise RpcError("Codex closed the local connection") from error
+        if opcode == 8:
+            self.protocol.close()
+            raise RpcError("Codex closed the local connection")
+        if opcode != 1:
+            raise RpcError("Unexpected Codex WebSocket message")
+        return json.loads(body)
 
     def call(self, method, params):
         self.sequence += 1
-        self.send(1, json.dumps({"id": self.sequence, "method": method, "params": params}).encode())
+        self.send(json.dumps({"id": self.sequence, "method": method, "params": params}))
         started = time.monotonic()
         if method in READ_ONLY_METHODS:
             self.quiet = WINDOW_SECONDS
@@ -248,7 +205,7 @@ class StdioClient(Client):
             self.selector = selectors.DefaultSelector()
             self.selector.register(self.process.stdout, selectors.EVENT_READ)
             self.call("initialize", {"clientInfo": {"name": "orc_skills", "version": "1"}})
-            self.send(1, json.dumps({"method": "initialized", "params": {}}).encode())
+            self.send(json.dumps({"method": "initialized", "params": {}}))
             return self
         except Exception:
             self.__exit__(None, None, None)
@@ -268,7 +225,8 @@ class StdioClient(Client):
             self.process.stdin.close()
             self.process.stdout.close()
 
-    def send(self, opcode, payload):
+    def send(self, text):
+        payload = text.encode()
         if len(payload) > LIMIT:
             raise RpcError("Codex message exceeds the local transport limit")
         self.process.stdin.write(payload + b"\n")

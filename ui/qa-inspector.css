@@ -70,6 +70,18 @@
 .qai-tabs button { padding: 3px 9px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font-size: 12px; font-weight: 500; }
 .qai-tabs button:hover { color: var(--heading); }
 .qai-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-weight: 600; }
+.qa .qai-side button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.qai-audit { display: flex; flex-direction: column; min-height: 0; font-size: 12px; line-height: 1.5; }
+.qai-audit-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: var(--muted-strong); }
+.qai-audit-head .qa-btn { flex: none; padding: 4px 9px; font-size: 12px; font-weight: 500; }
+.qai-audit-head .qa-btn[aria-disabled] { opacity: .6; cursor: wait; }
+.qai-issues { overflow: auto; }
+.qai-issue { display: block; width: 100%; padding: 7px 12px; border: 0; border-top: 1px solid var(--qa-line);
+  background: none; color: var(--heading); text-align: left; font: inherit; overflow-wrap: anywhere; }
+.qai-issue:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.qai-issue span { display: block; color: var(--muted-strong); }
+.qai-issue span::first-letter { text-transform: uppercase; }
+.qai-issue code { font: 12px var(--orc-font-mono); color: var(--accent-text); }
 .qai-side-body { flex: 1; min-height: 0; overflow: auto; font: 12px/19px var(--orc-font-mono); color: var(--text); }
 .qai-rule { padding: 4px 12px 5px; border-bottom: 1px solid var(--qa-line); }
 .qai-rule-head { display: flex; justify-content: space-between; gap: 12px; }
@@ -129,6 +141,7 @@
 .qai-pill.size { transform: translateY(-50%); }
 .qai-pill.gap.v { transform: translate(6px, -50%); }
 .qai-pill.gap.h { transform: translate(-50%, calc(-100% - 4px)); }
+.qai-pill.is-off { background: var(--orc-red-text); }
 
 /* A note's pin sits on its element's top-right corner. */
 .qai-pin { width: 24px; height: 24px; margin: -12px 0 0 -12px; padding: 0; display: grid; place-items: center; border-radius: 50%;

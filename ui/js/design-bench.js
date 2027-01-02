@@ -1,15 +1,22 @@
 // The Design tab's canvases: Figma's frames and the built page on the same
-// pixels, moved together, with rulers, guides and the gap between two parts on
-// both. `design-tab.js` puts the conversation about each line beside it, hands
-// the lines over with `setLines`, and hears through `onLine`, `onPart`,
-// `onFrame` and `onEmpty` what was pressed. In the QA browser the built side is
-// the running app itself (`design-dock.js`), so there the bench draws Figma and
-// the rulers round the app, takes the app's boxes from `setLive`, and says
-// through `onAim`, `onGuides` and `onPan` what the app should show.
+// pixels, moved together, with rulers and guides. Pointing at a part on either
+// side outlines it on both, with a second pointer in the same spot, its size and
+// the space round it, and the strip under them (design-strip.js) says what is the
+// same. design-parts.js reads and pairs the parts. `design-tab.js` puts the
+// conversation about each line beside it, hands the lines over with `setLines`,
+// and hears through `onLine`, `onPart`, `onFrame` and `onEmpty` what was pressed.
+// In the QA browser the built side is the running app itself (`design-dock.js`),
+// so there the bench draws Figma and the rulers round the app. It takes the app's
+// parts from `setLive`, its pointer from `point` and its presses from `press`, and
+// says through `onShow`, `onGuides` and `onPan` what the app should show.
 import { fileUrl } from './core.js';
+import { bindZoom } from './zoom.js';
 import { reducedMotion } from './motion.js';
 import { SHORTCUT_IS_MAC } from './shortcuts.js';
-import { CLOSE, RULER, bandsFor, between, boundsOf, compareSizes, differenceText, dotSpot, fitView, flattenLayers, gapsFor, isOff, layOutBoards, lookAt, partAt, relationOf, ticks, zoomAround } from './design-geometry.js';
+import { compareParts, spacesAround } from './design-facts.js';
+import { CLOSE, RULER, bandsFor, between, boundsOf, clampScale, dotSpot, fitView, gapsFor, isOff, layOutBoards, lookAt, numberSpot, partAt, relationOf, ticks, zoomAround } from './design-geometry.js';
+import { builtParts, designParts, pairSides, partFor } from './design-parts.js';
+import { TICK, hintHtml, offName, shortFacts, stripHtml } from './design-strip.js';
 import { isOffLine, isSettled, placesOf, titleOf } from './design-talk.js';
 import { safe } from './figma-actions.js';
 
@@ -19,6 +26,12 @@ const ZOOM = 1.25;
 const SETTLE = 250;
 const GLIDE_MS = 260;
 const FADE_MS = 320;
+// A label over a part: its height with the space under it, and how wide a letter
+// of its numbers and of its words is, and of both in the running app.
+const TAG = { room: 21, digit: 7.25, letter: 6.4, app: 6.6 };
+// The size of a gap's number, on a picture and in the running app.
+const pillSize = text => ({ width: text.length * TAG.digit + 12, height: 18 });
+const appPillSize = text => ({ width: text.length * TAG.app + 8, height: 16 });
 const ALT = SHORTCUT_IS_MAC ? '⌥' : 'Alt';
 // What a run's tab was showing, kept while Orc is open so leaving the tab and
 // coming back lands on the same spot.
@@ -45,6 +58,17 @@ const RULERS = `<button type="button" class="fd-ruler" data-axis="x" aria-label=
         <button type="button" class="fd-ruler" data-axis="y" aria-label="Ruler down. Press to add a guide, or drag one out."><span class="fd-ticks" aria-hidden="true"></span></button>
         <span class="fd-corner" aria-hidden="true"></span>`;
 
+// Where the pointer would be on the side it is not on.
+const GHOST = '<svg class="fd-ghost" viewBox="0 0 14 18" width="14" height="18" aria-hidden="true"><path d="M1.5 1.5v12.4l3.4-3 2.2 4.9 2.3-1-2.2-4.8h4.6z"/></svg>';
+
+// Draws only what is new, since most of it is worked out again on every frame.
+function draw(node, html) {
+  if (node.drawn === html) return false;
+  node.drawn = html;
+  node.innerHTML = html;
+  return true;
+}
+
 function paneHtml(side) {
   const name = side === 'figma' ? 'Figma' : 'Built';
   return `<section class="fd-pane" data-side="${side}" aria-label="${name}">
@@ -53,6 +77,7 @@ function paneHtml(side) {
         <div class="fd-world"></div>
         <div class="fd-marks" aria-hidden="true"></div>
         <div class="fd-pins"></div>
+        ${GHOST}
         ${RULERS}
         <div class="fd-guides"></div>
       </div>
@@ -74,10 +99,10 @@ const togetherHtml = () => `<div class="fd-seg fd-move"><button type="button" cl
 // Figma lies over the built page in Swipe, up to this line.
 const swipeHtml = () => `<div class="fd-swipe" role="slider" tabindex="0" aria-label="How much of Figma to show" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3"/></svg></div>`;
 
-const NO_LINES = { lines: [], open: null, place: 0, fixed: [], closed: false };
+const NO_LINES = { lines: [], open: null, place: 0, fixed: [], closed: false, quiet: false };
 
-export function createBench(host, { runId, signal, sides = ['figma', 'built'], keep = runId, onLine = () => {}, onPart = () => {}, onFrame = () => {},
-  onEmpty = () => {}, onHover = () => {}, onAim = () => {}, onAlt = () => {}, onGuides = () => {}, onPan = () => {} }) {
+export function createBench(host, { runId, signal, sides = ['figma', 'built'], keep = runId, bar = null, onLine = () => {}, onPart = () => {}, onFrame = () => {},
+  onEmpty = () => {}, onHover = () => {}, onShow = () => {}, onGuides = () => {}, onPan = () => {} }) {
   // `whole` is set while the canvas shows the whole frame, so it still does
   // once the window changes size.
   const kept = remembered.get(keep) || { show: 'both', swipe: 50, together: true, active: null, views: {}, placed: false, whole: false };
@@ -87,46 +112,47 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   const touch = matchMedia('(hover: none)').matches;
   let boards = [];
   let compact = false;
-  // The tab's lines: {lines, open, place, fixed, closed}, where `open` and
-  // `fixed` are keys, `place` is which of the open line's places, `fixed` holds what has just been put right, and `closed` is a run
-  // that takes no more comments.
+  // The tab's lines: {lines, open, place, fixed, closed, quiet}, where `open` and
+  // `fixed` are keys, `place` is which of the open line's places, `fixed` holds
+  // what has just been put right, `closed` is a run that takes no more comments,
+  // and `quiet` is while the list is shut: nothing is marked until you point.
   let talk = NO_LINES;
   // {from, to, line}: two pairs of parts, and the line they came from.
   let picked = null;
-  let hover = null;    // {side, pair}
+  let hover = null;    // {side, pair}, and in the running app the `node` it is
+  let mouse = null;    // {side, clientX, clientY, free} over a canvas, `free` of what lies on it
+  let pointer = null;  // {side, x, y, part}: the same in the design's pixels, and the smallest part there
   let over = null;     // the key of the line the pointer is on, here or in the list
   let gliding = 0;
-  let live = null;     // the running app's boxes, by layer id
+  let live = null;     // the running app's parts, by layer id
   let app = null;      // {node, rulers, view, width, height} of the running app
   let pannedAt = 0;
   let settling = null;
-  let aimedAt = '[null,null]';
+  let shownAt = 'null';
   let altDown = false;
   let framePending = false;
 
-  host.innerHTML = `${docked ? '' : `<div class="fd-bar">
-      ${viewsHtml()}
-      ${togetherHtml()}
-      ${zoomHtml()}
-    </div>`}
-    <div class="fd-panes">${sides.map(paneHtml).join('')}${docked ? '' : swipeHtml()}</div>
+  host.innerHTML = `<div class="fd-panes">${sides.map(paneHtml).join('')}${docked ? '' : swipeHtml()}</div>
     <div class="fd-read" role="status"></div>`;
   const panes = Object.fromEntries(sides.map(side => {
     const root = host.querySelector(`.fd-pane[data-side="${side}"]`);
     const part = name => root.querySelector(`.fd-${name}`);
     return [side, { side, root, canvas: part('canvas'), world: part('world'), marks: part('marks'), pins: part('pins'),
-      guides: part('guides'), end: part('cap-end'), rulers: [...root.querySelectorAll('.fd-ruler')] }];
+      ghost: part('ghost'), guides: part('guides'), end: part('cap-end'), rulers: [...root.querySelectorAll('.fd-ruler')] }];
   }));
-  if (docked) panes.figma.end.innerHTML = togetherHtml() + zoomHtml();
+  const tools = bar || panes.figma.end;
+  tools.innerHTML = (docked ? '' : viewsHtml()) + togetherHtml() + zoomHtml();
   const read = host.querySelector('.fd-read');
-  const life = host.querySelector('[data-zoom="life"]');
+  const life = tools.querySelector('[data-zoom="life"]');
 
   // ---------- what is on the canvas ----------
   // Always a frame the run links; the ones around it are only scenery.
   const active = () => boards.find(board => board.frame && board.key === kept.active) || boards[0] || null;
   const joined = () => kept.together || docked || kept.show === 'swipe';
-  const viewKey = side => (joined() ? 'both' : side);
-  const viewOf = side => kept.views[viewKey(side)] || { x: RULER, y: RULER, scale: 1 };
+  // Each side has its own view, though they mostly move as one: a part further
+  // down in the build stays level with Figma's while you are close up on it.
+  const viewOf = side => kept.views[side] || { x: RULER, y: RULER, scale: 1 };
+  const along = side => (joined() ? sides : [side]);
   const showing = () => {
     if (docked) return 'figma';
     return compact && kept.show === 'both' ? (active()?.frame?.built ? 'built' : 'figma') : kept.show;
@@ -134,50 +160,83 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   const shown = side => sides.includes(side) && (['both', 'swipe'].includes(showing()) || showing() === side);
   const shift = (box, board) => ({ ...box, x: box.x + board.x, y: box.y + board.y });
 
-  function partsOf(board, side) {
-    if (side === 'figma') return board.layers;
-    if (!live) return board.elements;
-    if (board !== active()) return [];
-    return board.layers.filter(layer => live[layer.id]).map(layer => ({ ...layer, box: shift(live[layer.id], board) }));
-  }
+  const partsOf = (board, side) => (side === 'figma' ? board.figma : board.built);
+  // Beside the running app, an element that is not on its page now is not there to compare.
+  const layerOf = part => part.match?.id || part.layer;
+  const inApp = part => (part && live && !live[layerOf(part)] ? null : part || null);
 
   // A part with its match on the other side, where there is one.
   function pairOf(board, side, part) {
-    const match = other => (part.id ? partsOf(board, other).find(item => item.id === part.id) || null : null);
-    const figma = side === 'figma' ? part : match('figma');
-    const built = side === 'built' ? part : match('built');
-    return { board, id: part.id, name: (figma || part).name, figma, built };
+    const figma = side === 'figma' ? part : part.match;
+    return { board, id: figma?.id || null, name: (figma || part).name, figma, built: inApp(side === 'built' ? part : part.match) };
   }
   function pairById(board, id) {
-    const layer = board.layers.find(item => item.id === id);
+    const layer = board.figma.find(part => part.id === id);
     return layer ? pairOf(board, 'figma', layer) : null;
   }
-  const same = (a, b) => Boolean(a && b) && a.board === b.board
-    && (a.id ? a.id === b.id : a.built === b.built && a.figma === b.figma);
+  // One that only the running app has is known by its element there.
+  const same = (a, b) => Boolean(a && b) && a.board === b.board && a.id === b.id
+    && (a.id !== null || (a.built.node || a.built) === (b.built.node || b.built));
 
+  const spotIn = (side, clientX, clientY) => {
+    const at = panes[side].canvas.getBoundingClientRect(), view = viewOf(side);
+    return { x: (clientX - at.left - view.x) / view.scale, y: (clientY - at.top - view.y) / view.scale };
+  };
+  // The smallest part at a spot of a canvas, and the pair to show for it.
   function hit(side, clientX, clientY) {
-    const at = panes[side].canvas.getBoundingClientRect();
-    const view = viewOf(side);
-    const x = (clientX - at.left - view.x) / view.scale, y = (clientY - at.top - view.y) / view.scale;
+    const { x, y } = spotIn(side, clientX, clientY);
     for (const board of boards) {
       const part = partAt(partsOf(board, side), x, y);
-      if (part) return pairOf(board, side, part);
+      if (part) return { x, y, part, pair: pairOf(board, side, partFor(part)) };
     }
-    return null;
+    return { x, y, part: null, pair: null };
+  }
+
+  // The same spot on the other side: as far into the same part, or as far from
+  // the frame's corner where nothing round it has a match.
+  function opposite({ x, y, part }) {
+    let at = part;
+    while (at && !at.match) at = at.up;
+    if (!at) return { x, y };
+    const { box } = at, to = at.match.box;
+    // Words start at the same edge, however wide their box is.
+    const right = at.kind === 'text' ? Math.min(to.width, x - box.x) : (x - box.x) * to.width / (box.width || 1);
+    return { x: to.x + right, y: to.y + (y - box.y) * to.height / (box.height || 1) };
+  }
+
+  // What is under the pointer now, which also changes as the canvas moves under it.
+  function trace() {
+    if (!mouse || !shown(mouse.side)) return;
+    const { side, clientX, clientY, free } = mouse;
+    const { x, y, part, pair } = hit(side, clientX, clientY);
+    pointer = { side, x, y, part };
+    if (!free || !pair) hover = null;
+    else if (hover?.side !== side || !same(pair, hover.pair)) hover = { side, pair };
   }
 
   async function readParts(board) {
-    const json = path => fetch(fileUrl(runId, path), { cache: 'no-store', signal })
-      .then(response => (response.ok ? response.json() : null)).catch(() => null);
+    const json = path => (path ? fetch(fileUrl(runId, path), { cache: 'no-store', signal })
+      .then(response => (response.ok ? response.json() : null)).catch(() => null) : null);
     const { frame } = board;
-    const [saved, boxes] = await Promise.all([json(frame.layersFile), frame.built?.boxesFile ? json(frame.built.boxesFile) : null]);
+    const [saved, boxes, looks] = await Promise.all([json(frame.layersFile), json(frame.built?.boxesFile), json(frame.looks?.file)]);
     if (signal.aborted) return;
-    board.layers = (saved?.layers ? flattenLayers(saved.layers) : []).map(layer => ({ ...layer, box: shift(layer.box, board) }));
-    const names = new Map(board.layers.map(layer => [layer.id, layer.name]));
-    board.elements = (Array.isArray(boxes?.elements) ? boxes.elements : []).map(element => {
-      const box = Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Number(element[key]) || 0]));
-      return { id: element.layer || null, name: names.get(element.layer) || element.text || `<${element.tag}>`, box: shift(box, board) };
-    });
+    const figma = saved?.layers ? designParts(saved.layers, looks?.parts) : [];
+    const built = builtParts(Array.isArray(boxes?.elements) ? boxes.elements : []);
+    const rest = pairSides(figma, built, frame.matches);
+    for (const part of [...figma, ...built]) part.box = shift(part.box, board);
+    for (const part of built) part.checked = { box: part.box, look: part.look };
+    Object.assign(board, { figma, built, rest });
+  }
+
+  // The same pair again, from what has been read since, as `line` measures it.
+  function renew(pair, line = null) {
+    const board = pair && boards.find(item => item.key === pair.board.key);
+    if (!board) return null;
+    if (!pair.id) {
+      const { node, name } = pair.built, now = live?.[node];
+      return now ? onlyInApp(board, { node, name, ...now }) : null;
+    }
+    return line ? partOf(board, pair.id, line) : pairById(board, pair.id);
   }
 
   // Draws a new reading of the run, keeping the spot and the selection.
@@ -185,24 +244,20 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     const next = layOutBoards(frames);
     const reads = [];
     for (const board of next) {
-      Object.assign(board, { layers: [], elements: [] });
+      Object.assign(board, { figma: [], built: [], rest: { layers: [], elements: [] } });
       if (!board.frame) continue;
-      board.stamp = [board.frame.readAt, board.frame.built?.checkedAt, board.x, board.y].join('|');
+      const { readAt, built, looks, matches } = board.frame;
+      board.stamp = [readAt, built?.checkedAt, looks?.readAt, matches?.at, board.x, board.y].join('|');
       const old = boards.find(item => item.key === board.key && item.stamp === board.stamp);
-      if (old) Object.assign(board, { layers: old.layers, elements: old.elements });
+      if (old) Object.assign(board, { figma: old.figma, built: old.built, rest: old.rest });
       else reads.push(readParts(board));
     }
     await Promise.all(reads);
     if (signal.aborted) return;
     boards = next;
     hover = null;
-    // A frame read or measured again has other boxes, so its selection goes.
-    const renew = pair => {
-      const board = pair && boards.find(item => item.key === pair.board.key && item.stamp === pair.board.stamp);
-      return board ? { ...pair, board } : null;
-    };
-    const from = renew(picked?.from);
-    picked = from ? { ...picked, from, to: renew(picked.to) } : null;
+    const from = renew(picked?.from, picked?.line);
+    picked = from ? { ...picked, from, to: renew(picked.to, picked.line) } : null;
     for (const side of sides) drawWorld(side);
     drawShow();
     drawBoard();
@@ -218,7 +273,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       const picture = side === 'figma' ? board.image && pictureUrl(runId, board.image, board.from.readAt)
         : built && pictureUrl(runId, built.image, built.checkedAt);
       // The built picture is of the page's own root, which may be another size.
-      const size = side === 'built' && board.elements.find(element => element.id === board.id)?.box || board;
+      const size = side === 'built' && board.built.find(part => part.layer === board.id)?.checked.box || board;
       // Figma's picture can have room round the frame, which is cut away.
       const from = side === 'figma' && board.imageBox || { x: 0, y: 0, width: size.width, height: size.height };
       const trim = [-from.y, from.x + from.width - size.width, from.y + from.height - size.height, -from.x].map(Number);
@@ -229,12 +284,9 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       }
       return `<div class="fd-board is-empty${near}" style="${place}">${side === 'figma' ? 'No picture from Figma' : 'Not checked yet'}</div>`;
     }).join('');
-    if (pane.drawn === html) return;
     const picture = () => pane.world.querySelector(`img[data-frame="${CSS.escape(active()?.key || '')}"]`);
     const old = side === 'built' ? picture() : null;
-    pane.drawn = html;
-    pane.world.innerHTML = html;
-    if (old && picture() && old.src !== picture().src) fade(old, picture());
+    if (draw(pane.world, html) && old && picture() && old.src !== picture().src) fade(old, picture());
   }
 
   // A page built again shows through the one before it.
@@ -246,12 +298,11 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       .catch(() => {}).then(() => old.remove());
   }
 
-  // What follows the active frame: its guides and the line under the canvases.
+  // The active frame's guides, on every side.
   function drawBoard() {
     const here = active();
     sides.forEach(drawGuides);
     if (here) onGuides(guides.of(here.key));
-    drawRead();
   }
 
   // ---------- drawing what moves ----------
@@ -261,7 +312,11 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     requestAnimationFrame(() => {
       framePending = false;
       if (signal.aborted) return;
+      trace();
+      tellApp();
+      drawRead();
       sides.filter(shown).forEach(paintPane);
+      paintGhosts();
       if (app?.view && active()) paintRulers(app, app.view, active());
       life.textContent = `${Math.round(viewOf(showing() === 'built' ? 'built' : 'figma').scale * 100)}%`;
     });
@@ -272,12 +327,33 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     const to = picked && (altDown && hover ? hover.pair : picked.to);
     return to && !same(to, picked.from) ? to : null;
   }
+  // The part to say everything about: the one under the pointer, unless ⌥
+  // measures to it, or else the one you picked.
+  function focused() {
+    if (hover) return altDown && aimed() ? null : hover.pair;
+    return picked && !aimed() ? picked.from : null;
+  }
+
+  // A size or gap on the list is shaded with its number.
+  const listed = () => picked?.line?.kind === 'size' && [null, picked.to].includes(aimed());
+
+  // What there is to say about a part, what is off first, and the space round it.
+  function about(pair) {
+    if (pair.about) return pair.about;
+    const { figma, built } = pair, both = figma && built;
+    const spaces = both ? spacesAround(figma).filter(({ to }) => inApp(to.match)) : [];
+    const rows = [...compareParts(figma || built, built || figma), ...spaces];
+    const off = both ? rows.filter(row => row.same === false) : [];
+    pair.about = { spaces, off, rows: [...off, ...rows.filter(row => !off.includes(row))] };
+    return pair.about;
+  }
 
   function paintPane(side) {
     const pane = panes[side];
     const view = viewOf(side);
     const here = active();
     pane.world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    pane.canvas.toggleAttribute('data-over', mouse?.side === side && Boolean(hover || over));
     const marks = boards.filter(board => side === 'figma' || board.frame).map(board => `<span class="fd-label${board === here ? ' is-on' : board.frame ? '' : ' is-near'}" style="left:${view.x + board.x * view.scale}px;top:${view.y + board.y * view.scale - 22}px;max-width:${Math.max(24, board.width * view.scale)}px">${safe(board.name)}</span>`);
     const outline = (box, kind) => box && marks.push(`<i class="fd-box ${kind}" style="left:${view.x + box.x * view.scale}px;top:${view.y + box.y * view.scale}px;width:${box.width * view.scale}px;height:${box.height * view.scale}px"></i>`);
     const target = aimed();
@@ -286,38 +362,121 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     }
     const hot = over && over !== talk.open ? pairsFor(lineOf(over)) : [];
     for (const pair of hot.flatMap(partsIn)) outline(pair[side]?.box, 'is-hover');
-    if (hover?.side === side && !over && !target && !same(hover.pair, picked?.from)) outline(hover.pair[side]?.box, 'is-hover');
-    // A size or gap on the list is shaded with its number; what you measure
-    // yourself is drawn as a line between two outlines.
-    const listed = picked?.line?.kind === 'size' && (!target || target === picked.to);
-    if (listed) marks.push(bandsHtml(side, view, picked));
+    // What you measure yourself is drawn as a line between two outlines.
+    if (listed()) marks.push(bandsHtml(side, view, picked));
     else {
       if (target) outline(target[side]?.box, 'is-to');
       if (picked) outline(picked.from[side]?.box, 'is-from');
-      if (target) marks.push(gapsHtml(side, view, target));
+      if (target) marks.push(gapsHtml(gapsOn(side, target), view));
     }
+    // One set of numbers at a time: these are left out beside another.
+    const part = focused(), numbers = part && (hover || !listed());
+    if (numbers) marks.push(partHtml(side, view, part, !listed() && !target));
+    pane.pins.toggleAttribute('data-faint', Boolean(numbers && part[side]));
     if (side === 'built') {
       for (const pair of talk.fixed.flatMap(key => pairsFor(lineOf(key)))) {
         if (pair.line.kind === 'size') marks.push(bandsHtml(side, view, pair, ' is-good'));
-        else for (const part of partsIn(pair)) outline(part.built?.box, 'is-good');
+        else for (const each of partsIn(pair)) outline(each.built?.box, 'is-good');
       }
     }
-    pane.marks.innerHTML = marks.join('');
+    draw(pane.marks, marks.join(''));
     paintPins(pane, view);
     if (!here) return;
     paintRulers(pane, view, here);
     paintGuides(pane, view, here);
   }
 
+  // Where a part's label goes, the same on both sides: over it, or under it where
+  // what is above is too close for a label, or in it where there is no room.
+  function seatOf(pair) {
+    const showsIn = [...sides.filter(shown).map(side => ({ side, view: viewOf(side), room: paneSize(side) })), ...(app?.view ? [{ side: 'built', view: app.view, room: app }] : [])];
+    const boxes = showsIn.filter(({ side }) => pair[side]).map(({ side, view, room }) => {
+      const { box } = pair[side], top = view.y + box.y * view.scale;
+      return { above: top - TAG.room >= RULER, below: top + (box.height * view.scale) + TAG.room <= room.height, scale: view.scale };
+    });
+    const tight = key => about(pair).spaces.some(space => space.key === key
+      && boxes.some(({ scale }) => Math.min(Number(space.figma), Number(space.built)) * scale < TAG.room));
+    const fits = key => boxes.every(box => box[key]);
+    if (fits('below') && tight('above') && !tight('below')) return 'below';
+    return ['above', 'below'].find(fits) || 'in';
+  }
+
+  // A part's label on one side: its size or its type, what is not the same there,
+  // and where it starts. The running app's is one line of text.
+  function tagOf(side, view, room, pair, spaced) {
+    const { rows, spaces, off } = about(pair), { box } = pair[side], seat = seatOf(pair), alone = !pair.figma || !pair.built;
+    const says = shortFacts(rows, side), wrong = side === 'built' && off.length ? offName(off) : '';
+    if (!says) return null;
+    const x = view.x + box.x * view.scale, y = view.y + box.y * view.scale, middle = box.width * view.scale / 2;
+    const text = wrong ? `${says}, ${wrong}` : says;
+    const wide = room === app ? text.length * TAG.app + 8 : says.length * TAG.digit + (wrong ? wrong.length * TAG.letter + 28 : alone ? 14 : 30);
+    // Clear of the line that leaves the middle of a narrow part on that side.
+    const crossed = spaced && spaces.some(({ key }) => key === seat) && middle < wide + 12;
+    return { says, wrong, text, good: !alone && !off.length, left: Math.max(RULER + 3, Math.min(crossed ? x + middle - 12 - wide : x, room.width - wide - 3)),
+      top: seat === 'above' ? y - TAG.room : seat === 'below' ? y + box.height * view.scale + 3 : Math.max(RULER, y) + 3 };
+  }
+
+  // A part's outline and label, and the space round it when `spaced`.
+  function partHtml(side, view, pair, spaced) {
+    const box = pair[side]?.box;
+    if (!box) return '';
+    const { off } = about(pair), tag = tagOf(side, view, paneSize(side), pair, spaced);
+    const look = side === 'built' && off.length ? ' is-off' : '', alone = !pair.figma || !pair.built ? ' is-alone' : '';
+    return `<i class="fd-box is-hover${look}${alone}" style="left:${view.x + box.x * view.scale}px;top:${view.y + box.y * view.scale}px;width:${box.width * view.scale}px;height:${box.height * view.scale}px"></i>
+      ${spaced ? gapsHtml(spacesOn(side, about(pair)), view) : ''}
+      ${tag ? `<b class="fd-pill fd-tag${look}" style="left:${tag.left}px;top:${tag.top}px">${safe(tag.says)}${tag.wrong ? `<span>${safe(tag.wrong)}</span>` : tag.good ? TICK : ''}</b>` : ''}`;
+  }
+
+  // The running app draws its own side, as paintPane does here: `now` is about the
+  // part under the pointer, and goes from the page as soon as the pointer does.
+  function drawnInApp() {
+    const { view } = app, target = aimed(), part = focused();
+    const kept = { shapes: [], labels: [] }, now = { shapes: [], labels: [] };
+    const outline = (to, { built }, dashed = false) => {
+      if (built) to.shapes.push({ kind: 'outline', dashed, x: built.box.x, y: built.box.y, width: built.box.width, height: built.box.height });
+    };
+    const gaps = (to, found) => found.forEach(({ line, off, away }) => {
+      const { x1, y1, x2, y2, value } = line, text = String(Math.round(value));
+      to.shapes.push({ kind: 'line', x1, y1, x2, y2 });
+      to.labels.push({ kind: 'gap', ...numberSpot(line, away, appPillSize(text), view.scale), vertical: x1 === x2, text, off });
+    });
+    if (picked) outline(kept, picked.from);
+    if (target) {
+      const to = target === picked.to ? kept : now;
+      outline(to, target, true);
+      gaps(to, gapsOn('built', target));
+    }
+    if (part?.built && (hover || !listed())) {
+      const spaced = !target && !listed(), tag = tagOf('built', view, app, part, spaced);
+      if (!same(part, picked?.from)) outline(now, part);
+      if (spaced) gaps(now, spacesOn('built', about(part)));
+      if (tag) now.labels.push({ kind: 'tag', x: (tag.left - view.x) / view.scale, y: (tag.top - view.y) / view.scale, text: tag.text, off: Boolean(tag.wrong) });
+    }
+    return { node: hover?.node || null, kept, now };
+  }
+
+  function paintGhosts() {
+    for (const { side, ghost } of Object.values(panes)) {
+      const away = Boolean(pointer) && pointer.side !== side && showing() !== 'swipe';
+      ghost.toggleAttribute('data-on', away);
+      if (!away) continue;
+      const { x, y } = opposite(pointer), view = viewOf(side);
+      ghost.style.translate = `${view.x + x * view.scale}px ${view.y + y * view.scale}px`;
+    }
+  }
+
   // ---------- the tab's lines ----------
   const lineOf = key => talk.lines.find(line => line.key === key) || null;
-  const missing = () => talk.lines.filter(line => line.kind === 'missing' && !isSettled(line))
+  const missing = () => (talk.quiet ? [] : talk.lines).filter(line => line.kind === 'missing' && !isSettled(line))
     .flatMap(line => pairsFor(line).map(({ from }) => ({ key: line.key, box: from.figma.box })));
 
-  // A part as a line measures it: a divider is the line Figma draws in its box.
+  // A part as a line measures it: a divider is the line Figma draws in its box,
+  // and the build's side is the element the run mapped, not the words in it.
   function partOf(board, id, line) {
     const pair = pairById(board, id), drawn = line?.drawn?.[id];
-    return pair && drawn ? { ...pair, figma: { ...pair.figma, box: shift(drawn, board) } } : pair;
+    if (!pair) return null;
+    const mapped = board.built.find(part => part.layer === id);
+    return { ...pair, built: mapped ? inApp(mapped) : pair.built, figma: drawn ? { ...pair.figma, box: shift(drawn, board) } : pair.figma };
   }
 
   // A line as parts to point at: its part, or both parts of its gap, in each
@@ -342,11 +501,11 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   // size that is open is shaded, so it needs no pin.
   function buttonsOn(side) {
     const here = active();
-    if (!here) return [];
+    if (!here || talk.quiet) return [];
     return talk.lines.flatMap(line => {
       if (side === 'figma') {
         if (!line.number || isOffLine(line)) return [];
-        const box = here.layers.find(layer => layer.id === line.layers[0])?.box;
+        const box = here.figma.find(layer => layer.id === line.layers[0])?.box;
         const at = line.spot ? { x: here.x + Number(line.spot.x), y: here.y + Number(line.spot.y) } : box && { x: box.x + box.width, y: box.y };
         const name = `Comment ${line.number} from ${line.author || 'you'}`;
         return at ? [{ line, place: 0, at, name, text: String(line.number), look: `fd-pin${line.key === talk.open ? ' is-on' : ''}` }] : [];
@@ -393,30 +552,37 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     }).join('');
   }
 
-  function gapsHtml(side, view, target) {
+  // Each line to draw on one side, and whether its number is off: between what is
+  // picked and another part, or round a part.
+  function gapsOn(side, target) {
     const { measured, rows } = gapsTo(target);
-    return (measured[side] || []).map(line => {
+    return (measured[side] || []).flatMap(line => {
       const row = rows.find(entry => entry.side === line.side);
-      if (!row) return '';
-      const x = Math.min(line.x1, line.x2) * view.scale + view.x, y = Math.min(line.y1, line.y2) * view.scale + view.y;
-      const width = Math.abs(line.x2 - line.x1) * view.scale, height = Math.abs(line.y2 - line.y1) * view.scale;
-      const down = line.x1 === line.x2;
-      const off = side === 'built' && isOff(row) ? ' is-off' : '';
-      return `<i class="fd-line${off}" style="left:${x}px;top:${y}px;width:${down ? 2 : width}px;height:${down ? height : 2}px"></i>
-        <b class="fd-pill${off}" data-down="${down}" style="left:${x + width / 2}px;top:${y + height / 2}px">${Math.round(line.value)}</b>`;
-    }).join('');
+      return row ? [{ line, off: side === 'built' && isOff(row) }] : [];
+    });
   }
+  const spacesOn = (side, { spaces, off }) => spaces.filter(space => space.lines[side])
+    .map(space => ({ line: space.lines[side], off: side === 'built' && off.includes(space), away: ['above', 'left'].includes(space.key) ? -1 : 1 }));
+  // Each gap, as a line from edge to edge with its number on it.
+  const gapsHtml = (gaps, view) => gaps.map(({ line, off, away }) => {
+    const x = Math.min(line.x1, line.x2) * view.scale + view.x, y = Math.min(line.y1, line.y2) * view.scale + view.y;
+    const width = Math.abs(line.x2 - line.x1) * view.scale, height = Math.abs(line.y2 - line.y1) * view.scale;
+    const down = line.x1 === line.x2, look = off ? ' is-off' : '', text = String(Math.round(line.value));
+    const at = numberSpot(line, away, pillSize(text), view.scale);
+    return `<i class="fd-line${look}" style="left:${x}px;top:${y}px;width:${down ? 2 : width}px;height:${down ? height : 2}px"></i>
+        <b class="fd-pill${look}" data-down="${down}" style="left:${view.x + at.x * view.scale}px;top:${view.y + at.y * view.scale}px">${text}</b>`;
+  }).join('');
 
   function paintRulers(pane, view, here) {
-    const part = picked?.from[pane.side]?.box;
+    const part = (hover?.pair || picked?.from)?.[pane.side]?.box;
     const room = pane.canvas ? paneSize(pane.side) : pane;
     for (const ruler of pane.rulers) {
       const across = ruler.dataset.axis === 'x';
       const [axis, size, edge] = across ? ['x', 'width', 'left'] : ['y', 'height', 'top'];
       const length = room[size];
       const shade = part ? `<i style="${edge}:${view[axis] + part[axis] * view.scale}px;${size}:${part[size] * view.scale}px"></i>` : '';
-      ruler.firstElementChild.innerHTML = shade + ticks(view[axis] + here[axis] * view.scale, view.scale, length)
-        .map(tick => `<span style="${edge}:${tick.at}px">${tick.value}</span>`).join('');
+      draw(ruler.firstElementChild, shade + ticks(view[axis] + here[axis] * view.scale, view.scale, length)
+        .map(tick => `<span style="${edge}:${tick.at}px">${tick.value}</span>`).join(''));
     }
   }
 
@@ -482,7 +648,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   // ---------- moving about ----------
   const paneSize = side => ({ width: panes[side].canvas.clientWidth, height: panes[side].canvas.clientHeight });
   function place(side, view) {
-    kept.views[viewKey(side)] = view;
+    kept.views[side] = view;
     kept.placed = true;
     paint();
   }
@@ -493,13 +659,15 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     place(side, view);
   }
 
-  // Takes the sides on show to where `goal` puts them, in one move. A CSS
-  // transition would leave the marks behind: they are in the window's pixels.
+  // Takes the sides on show to where `goal` puts them, in one move, and both to
+  // the same view while they move together. A CSS transition would leave the
+  // marks behind: they are in the window's pixels.
   function glide(goal, moving = sides.filter(shown), still = false) {
     cancelAnimationFrame(gliding);
-    const moves = (joined() ? moving.slice(0, 1) : moving).map(side => ({ side, room: paneSize(side), from: viewOf(side) }))
+    const goals = moving.map(side => ({ side, room: paneSize(side), from: viewOf(side) }))
       .filter(({ room }) => room.width && room.height)
       .map(move => ({ ...move, to: goal(move.room, move.from) })).filter(move => move.to);
+    const moves = joined() ? goals.slice(0, 1).flatMap(move => sides.map(side => ({ ...move, side, from: viewOf(side) }))) : goals;
     if (still || docked || !kept.placed || reducedMotion()) {
       for (const { side, to } of moves) place(side, to);
       return;
@@ -531,10 +699,24 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     });
   }
 
+  // Zooms on a spot of one side, or its middle, and the other side on the same
+  // part there. What that leaves the two apart by closes again on the way out.
   function zoom(side, by, x = null, y = null) {
-    const size = paneSize(side), view = viewOf(side);
     apart();
-    setView(side, zoomAround(view, view.scale * by, x ?? size.width / 2, y ?? size.height / 2));
+    const from = viewOf(side), scale = clampScale(from.scale * by), room = paneSize(side);
+    const spot = x == null ? { x: room.width / 2, y: room.height / 2 } : { x, y };
+    const next = zoomAround(from, scale, spot.x, spot.y);
+    const point = { x: (spot.x - from.x) / from.scale, y: (spot.y - from.y) / from.scale };
+    const part = boards.map(board => partAt(partsOf(board, side), point.x, point.y)).find(Boolean);
+    for (const each of along(side)) {
+      if (each === side || showing() === 'swipe') {
+        setView(each, next);
+        continue;
+      }
+      const view = viewOf(each), at = opposite({ ...point, part });
+      const to = zoomAround(view, scale, view.x + at.x * view.scale, view.y + at.y * view.scale), keep = Math.min(1, by);
+      setView(each, { scale, x: next.x + (to.x - next.x) * keep, y: next.y + (to.y - next.y) * keep });
+    }
   }
   // The running app keeps the scale it is laid out at, so a zoom beside it
   // lets go of it.
@@ -552,7 +734,10 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       clearTimeout(settling);
       settling = setTimeout(join, SETTLE);
     }
-    setView(side, { ...view, x: view.x + x, y: view.y + y });
+    for (const each of along(side)) {
+      const from = viewOf(each);
+      setView(each, { ...from, x: from.x + x, y: from.y + y });
+    }
   }
   // Figma where the running app is.
   function join() {
@@ -581,70 +766,46 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   // ---------- picking and measuring ----------
   function select(next) {
     picked = next;
-    drawRead();
     paint();
   }
 
-  // The pair to show in the running app too, live while ⌥ is held.
-  const pairKey = () => JSON.stringify([picked?.from.id || null, aimed()?.id || null]);
-  function tellAim() {
-    // A part only the build has was picked there, and has no layer to name.
-    if (picked && !picked.from.id) {
-      aimedAt = null;
-      return;
-    }
-    const key = pairKey();
-    if (key === aimedAt) return;
-    aimedAt = key;
-    onAim(...JSON.parse(key));
+  // The running app is told what to draw, from the canvas's corner, with where the
+  // frame's own corner is on it.
+  function tellApp() {
+    const here = app?.view && active(), shows = JSON.stringify(here ? { left: here.x, top: here.y, ...drawnInApp() } : null);
+    if (shows === shownAt) return;
+    shownAt = shows;
+    onShow(JSON.parse(shows));
   }
 
-  // What the line under the canvases says about the selection.
-  function reading() {
-    const { from, line } = picked;
-    const target = aimed();
-    if (line && (!target || target === picked.to)) {
-      if (line.kind === 'missing') return { name: line.label, bad: 'Missing from the page' };
-      if (line.kind === 'impact') return { name: line.label, bad: 'Shared component' };
-      if (line.kind === 'eye') return { name: line.label, quiet: 'Judged by eye' };
-      if (!live) return { name: line.label, rows: [{ name: '', figma: line.figma, built: line.built }] };
-    }
-    const compared = Boolean(live || from.board.frame?.built);
-    const alone = side => (side === 'built' ? 'No match in Figma' : compared ? 'No match in the build' : 'Not compared yet');
-    if (!target) {
-      const lone = !from.built ? 'figma' : !from.figma ? 'built' : null;
-      return { name: from.name, rows: compareSizes(from.figma?.box, from.built?.box), quiet: lone && alone(lone) };
-    }
-    const { measured, rows } = gapsTo(target);
-    const lone = !measured.built ? 'figma' : !measured.figma ? 'built' : null;
-    return { name: (target === picked.to && line?.label) || `${from.name} to ${target.name}`, rows,
-      quiet: !measured.figma && !measured.built ? 'One is only in Figma and the other only in the build'
-        : lone ? alone(lone) : rows.length ? '' : 'No gap: they touch or overlap' };
+  // Why there is only one side to a part.
+  const unmatched = (side, { board, figma }) => (side === 'built' ? 'No match in Figma' : live && figma?.match ? 'Not on this page now'
+    : board.frame?.built ? 'No match in the build' : 'Not compared yet');
+
+  // The space between two parts, for the strip.
+  function gapStrip(target) {
+    const { from, line } = picked, { measured, rows } = gapsTo(target);
+    const says = !measured.figma && !measured.built ? 'One is only in Figma and the other only in the build'
+      : !measured.built ? unmatched('figma', from) : !measured.figma ? unmatched('built', from) : rows.length ? '' : 'No gap: they touch or overlap';
+    return { name: (target === picked.to && line?.label) || `${from.name} to ${target.name}`, sides: ['figma', 'built'].filter(side => measured[side]), alone: says && { says },
+      rows: rows.map(row => ({ key: row.side, name: row.name || 'Gap', figma: row.figma ?? '', built: row.built ?? '', same: row.figma == null || row.built == null ? null : !isOff(row) })) };
   }
 
-  function rowHtml(row, only) {
-    const tone = isOff(row) ? 'no' : 'yes';
-    if (only) {
-      return `${row.figma == null ? '' : `<span>${row.figma} in Figma</span>`}${row.built == null ? '' : `<span>${row.built} built</span>`}
-        ${differenceText(row) ? `<span class="${tone}">${differenceText(row)}</span>` : ''}`;
-    }
-    return row.figma == null || row.built == null ? `<span>${row.name} ${row.figma ?? row.built}</span>`
-      : `<span>${row.name} ${row.figma}, built <em class="${tone}">${row.built}</em></span>`;
+  // Everything about one part, for the strip.
+  function partStrip(pair) {
+    const { figma, built, id } = pair, lone = !built ? 'figma' : !figma ? 'built' : null, part = figma || built;
+    // Claude looked for it and says why there is nothing, or how the two compare.
+    const sought = lone && !live && part.why;
+    return { name: pair.name, code: figma && built && { name: built.name, selector: built.selector }, rows: about(pair).rows, sides: ['figma', 'built'].filter(side => pair[side]),
+      alone: lone && (sought ? { says: lone === 'figma' ? 'Only in Figma' : 'Only in the build', tone: 'no' } : { says: unmatched(lone, pair) }),
+      note: sought || (!lone && part.by === 'claude' && part.why) || (built && figma && !figma.look ? 'Fonts and colours not read yet' : ''),
+      action: !docked && id && talk.quiet && !talk.closed && same(pair, picked?.from) ? { act: 'comment', text: 'Comment on this' } : null };
   }
 
   function drawRead() {
-    tellAim();
-    // A line of the tab says its numbers in the list, so only what you measure
-    // yourself is read out here.
-    const told = picked && (docked || !picked.line || aimed() !== picked.to);
-    const { name = '', rows = [], bad = '', quiet = '' } = told ? reading() : {};
-    const comment = !docked && !talk.closed;
-    const hint = comment && !told ? (touch ? 'Tap any part to comment on it' : `Click any part to comment on it. Then hold ${ALT} over another to measure between them.`)
-      : comment ? '' : touch ? 'Tap a part, then tap another' : `Click a part, then hold ${ALT} over another`;
-    const html = `${touch || comment ? '' : `<kbd title="${SHORTCUT_IS_MAC ? 'Option' : 'Alt'}">${ALT}</kbd>`}${name ? `<b>${safe(name)}</b>` : ''}${rows.map(row => rowHtml(row, rows.length === 1)).join('')}${bad ? `<span class="no">${bad}</span>` : ''}${quiet ? `<span class="fd-quiet">${quiet}</span>` : ''}${hint ? `<span class="fd-hint">${hint}</span>` : ''}`;
-    if (read.dataset.html === html) return;
-    read.dataset.html = html;
-    read.innerHTML = html;
+    const part = focused(), target = aimed();
+    draw(read, part ? stripHtml(partStrip(part)) : target ? stripHtml(gapStrip(target))
+      : hintHtml(touch ? 'Tap a part to compare it on both sides.' : `Point at a part to compare it on both sides. Click to keep it, then hold ${ALT} over another to measure between them.`));
   }
 
   // The line under the pointer, on a canvas (`tell` the list) or in the list.
@@ -658,21 +819,20 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   function setAlt(down) {
     if (altDown === down) return;
     altDown = down;
-    drawRead();
     paint();
   }
 
   // The dashed box on the built side stands for the part that is not there.
   function missingAt(side, clientX, clientY) {
     if (side !== 'built') return null;
-    const at = panes.built.canvas.getBoundingClientRect(), view = viewOf('built');
-    return partAt(missing(), (clientX - at.left - view.x) / view.scale, (clientY - at.top - view.y) / view.scale)?.key || null;
+    const { x, y } = spotIn('built', clientX, clientY);
+    return partAt(missing(), x, y)?.key || null;
   }
 
   function press(side, event) {
     const key = !event.altKey && missingAt(side, event.clientX, event.clientY);
     if (key) return onLine(key);
-    const pair = hit(side, event.clientX, event.clientY);
+    const { pair } = hit(side, event.clientX, event.clientY);
     if (!pair) {
       select(null);
       return onEmpty();
@@ -680,20 +840,35 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     // Beside the running app there is nothing to comment in, so on a touch
     // screen, with no ⌥, the second tap measures from the first.
     const second = event.altKey || (docked && event.pointerType !== 'mouse' && !picked?.to);
-    if (second && picked && !same(pair, picked.from)) return select({ from: picked.from, to: pair });
-    if (docked) return pickPart(pair);
+    if (docked || (second && picked && !same(pair, picked.from))) return pickPart(pair, second);
     if (pair.board !== active()) return onFrame(pair.board.key);
     // A part only the build has is no layer to comment on.
-    return pair.id && !talk.closed ? onPart(pair) : pickPart(pair);
+    return pair.id && !talk.closed && !talk.quiet ? onPart(pair) : pickPart(pair);
   }
-  const pickPart = pair => select(same(pair, picked?.from) && !picked.to && !picked.line ? null : { from: pair, to: null });
+  // `second` measures to it from the part already picked.
+  function pickPart(pair, second = false) {
+    if (second && picked && !same(pair, picked.from)) select({ from: picked.from, to: pair });
+    else select(same(pair, picked?.from) && !picked.to && !picked.line ? null : { from: pair, to: null });
+  }
 
   function listen(pane) {
     const { canvas, side } = pane;
-    const pointers = new Map();
-    let start = null;
-    let pinch = null;
-    const on = (type, handler, options = {}) => canvas.addEventListener(type, handler, { signal, ...options });
+    let moved = false;
+    const on = (type, handler) => canvas.addEventListener(type, handler, { signal });
+    const pointers = bindZoom(canvas, {
+      signal, meta: true, scale: () => viewOf(side).scale, factor: dy => Math.exp(-dy / 180),
+      zoomBy(by, point, dx, dy) {
+        const at = canvas.getBoundingClientRect();
+        zoom(side, by, point.clientX - at.left, point.clientY - at.top);
+        if (dx || dy) pan(side, dx, dy);
+      },
+      scroll(event, dx, dy) {
+        const sideways = event.shiftKey && !dx;
+        pan(side, sideways ? -dy : -dx, sideways ? 0 : -dy);
+      },
+    });
+    // Orc.app reads a sideways wheel as going back, so it stops here.
+    on('wheel', event => event.stopPropagation());
 
     on('pointerdown', event => {
       if (event.button > 1) return;
@@ -705,71 +880,43 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       event.preventDefault();
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(event.pointerId);
-      pointers.set(event.pointerId, event);
-      start = { x: event.clientX, y: event.clientY, moved: pointers.size > 1 };
+      pointers.down(event);
+      moved = pointers.count > 1;
     });
     on('pointermove', event => {
-      const last = pointers.get(event.pointerId);
-      if (!last) {
+      if (!pointers.count) {
         const other = event.target.closest('.fd-ruler, .fd-guide');
         const key = other ? null : event.target.closest('[data-line]')?.dataset.line || (!event.altKey && missingAt(side, event.clientX, event.clientY)) || null;
-        const pair = other || key ? null : hit(side, event.clientX, event.clientY);
-        canvas.toggleAttribute('data-over', !docked && Boolean(key || pair));
         setOver(key, true);
-        if (altDown === event.altKey && (pair ? hover?.side === side && same(pair, hover.pair) : !hover)) return;
         altDown = event.altKey;
-        hover = pair ? { side, pair } : null;
-        drawRead();
+        mouse = other ? null : { side, clientX: event.clientX, clientY: event.clientY, free: !key };
+        if (other) hover = pointer = null;
         paint();
         return;
       }
-      if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG) return;
-      start.moved = true;
+      const last = pointers.move(event, moved ? 0 : DRAG);
+      if (!last && pointers.count === 1) return;
+      moved = true;
+      // The canvas moves with the pointer, so it stays on the same part.
+      mouse = null;
       canvas.dataset.dragging = '';
-      const other = [...pointers.values()].find(item => item.pointerId !== event.pointerId);
-      if (other) {
-        const at = canvas.getBoundingClientRect();
-        const spread = item => Math.hypot(item.clientX - other.clientX, item.clientY - other.clientY) || 1;
-        zoom(side, spread(event) / spread(last), (event.clientX + other.clientX) / 2 - at.left, (event.clientY + other.clientY) / 2 - at.top);
-      }
-      pan(side, (event.clientX - last.clientX) / pointers.size, (event.clientY - last.clientY) / pointers.size);
-      pointers.set(event.pointerId, event);
+      if (last) pan(side, event.clientX - last.clientX, event.clientY - last.clientY);
     });
     const lift = event => {
-      if (!pointers.delete(event.pointerId)) return;
-      if (event.type === 'pointerup' && !start.moved && event.button === 0) press(side, event);
-      if (!pointers.size) delete canvas.dataset.dragging;
+      if (!pointers.up(event)) return;
+      if (event.type === 'pointerup' && !moved && event.button === 0) press(side, event);
+      if (pointers.count) return;
+      delete canvas.dataset.dragging;
+      if (event.pointerType === 'mouse') mouse = { side, clientX: event.clientX, clientY: event.clientY, free: true };
     };
     on('pointerup', lift);
     on('pointercancel', lift);
+    on('lostpointercapture', lift);
     on('pointerleave', () => {
       setOver(null, true);
-      if (!hover) return;
-      hover = null;
-      drawRead();
+      hover = mouse = pointer = null;
       paint();
     });
-    // Orc.app reads a sideways wheel as going back, so it stops here.
-    on('wheel', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (pinch != null) return;
-      const at = canvas.getBoundingClientRect();
-      const unit = event.deltaMode === 1 ? 16 : 1;
-      if (event.ctrlKey || event.metaKey) return void zoom(side, Math.exp(-event.deltaY * unit / 180), event.clientX - at.left, event.clientY - at.top);
-      const sideways = event.shiftKey && !event.deltaX;
-      pan(side, -(sideways ? event.deltaY : event.deltaX) * unit, sideways ? 0 : -event.deltaY * unit);
-    }, { passive: false });
-    // A trackpad pinch reaches WebKit as a gesture, not a wheel.
-    on('gesturestart', event => { event.preventDefault(); pinch = viewOf(side).scale; });
-    on('gesturechange', event => {
-      event.preventDefault();
-      if (pinch == null || pointers.size) return;
-      const at = canvas.getBoundingClientRect();
-      apart();
-      setView(side, zoomAround(viewOf(side), pinch * event.scale, event.clientX - at.left, event.clientY - at.top));
-    });
-    on('gestureend', event => { event.preventDefault(); pinch = null; });
 
     on('keydown', event => {
       if (event.metaKey || event.ctrlKey) return;
@@ -811,27 +958,26 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
 
   // Picking a part puts the caret in its reply, so this works from there too.
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Alt' || event.repeat) return;
-    onAlt(true);
-    if (!picked || !hover) return;
+    if (event.key !== 'Alt' || event.repeat || !picked || !hover) return;
     // Alt alone opens the menu bar on Windows.
     event.preventDefault();
     setAlt(true);
   }, { signal });
   document.addEventListener('keyup', event => {
-    if (event.key !== 'Alt') return;
-    onAlt(false);
-    setAlt(false);
+    if (event.key === 'Alt') setAlt(false);
   }, { signal });
   // The key can come up while another window has the keyboard.
   window.addEventListener('blur', () => setAlt(false), { signal });
 
-  host.addEventListener('click', event => {
+  read.addEventListener('click', event => {
+    if (event.target.closest('[data-strip="comment"]') && picked) onPart(picked.from);
+  }, { signal });
+  tools.addEventListener('click', event => {
     const view = event.target.closest('[data-view]')?.dataset.view;
     const by = event.target.closest('[data-zoom]')?.dataset.zoom;
     if (view) {
       // Swipe lays one side over the other, so both go to the same spot.
-      if (view === 'swipe' && !kept.together) kept.views.both = { ...viewOf('figma') };
+      if (view === 'swipe') kept.views.built = { ...viewOf('figma') };
       kept.show = view;
       drawShow();
       if (kept.whole || !talk.open) fit(); else { paint(); look(talk.open); }
@@ -844,17 +990,15 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       }
     }
   }, { signal });
-  const linked = host.querySelector('.fd-together');
+  const linked = tools.querySelector('.fd-together');
   const drawTogether = () => linked.setAttribute('aria-pressed', String(kept.together));
   linked.addEventListener('click', () => {
-    if (docked) {
-      kept.together = !kept.together;
-      join();
-    } else {
-      // Both sides start from where they are.
-      const { figma, built } = { figma: viewOf('figma'), built: viewOf('built') };
-      kept.together = !kept.together;
-      kept.views = kept.together ? { both: showing() === 'built' ? built : figma } : { figma: { ...figma }, built: { ...built } };
+    kept.together = !kept.together;
+    if (docked) join();
+    else if (kept.together) {
+      // Both go where the one on show is.
+      const view = viewOf(showing() === 'built' ? 'built' : 'figma');
+      kept.views = { figma: { ...view }, built: { ...view } };
       paint();
     }
     drawTogether();
@@ -862,7 +1006,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
 
   function drawShow() {
     host.querySelector('.fd-panes').dataset.show = showing();
-    for (const button of host.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === showing()));
+    for (const button of tools.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === showing()));
     linked.closest('.fd-move').classList.toggle('is-away', showing() === 'swipe');
   }
 
@@ -898,6 +1042,16 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
     }, { signal });
     setSwipe(kept.swipe ?? 50);
   }
+  const onlyInApp = (board, { node, name, look, ...box }) => ({ board, id: null, name, figma: null,
+    built: { node, name, look, kind: 'box', box: shift(box, board) } });
+  // The part of the running app the pointer is on, or the words in it where it is on
+  // those. One that Figma has no layer for is the build's alone.
+  function partInApp(board, { node, x, y, part: { layer, words, name, look, box } }) {
+    const says = words && pairById(board, words);
+    if (says?.built && partAt([says.built], board.x + x, board.y + y)) return says;
+    return (layer && pairById(board, layer)) || onlyInApp(board, { node, name, look, ...box });
+  }
+
   const sized = new ResizeObserver(() => { if (kept.whole && !docked) fit(null, true); else paint(); });
   for (const pane of Object.values(panes)) sized.observe(pane.canvas);
   signal.addEventListener('abort', () => { sized.disconnect(); clearTimeout(settling); cancelAnimationFrame(gliding); }, { once: true });
@@ -906,7 +1060,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
   drawRead();
 
   return {
-    panes, active, setFrames, showBoard, look, pickPart, setOver, whole: () => fit(),
+    panes, active, setFrames, showBoard, look, setOver, whole: () => fit(),
     boards: () => boards,
     setCompact(value) {
       if (compact === value) return;
@@ -920,8 +1074,7 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       const { open, place } = talk;
       talk = { ...NO_LINES, ...next };
       if (!docked && (talk.open !== open || talk.place !== place || !picked)) picked = pairFor(lineOf(talk.open));
-      else if (picked?.line) picked = { ...picked, line: lineOf(picked.line.key) || picked.line };
-      drawRead();
+      else if (picked?.line) picked = pairFor(lineOf(picked.line.key)) || picked;
       paint();
     },
     // Beside the running app: the parts of the line that was open in the tab.
@@ -937,35 +1090,60 @@ export function createBench(host, { runId, signal, sides = ['figma', 'built'], k
       const pin = buttonsOn('figma').find(({ line }) => line.key === key);
       if (pin) reveal({ x: pin.at.x - 12, y: pin.at.y - 12, width: 24, height: 24 });
     },
-    // The running app's boxes by layer id, from the frame's own corner.
-    setLive(boxes) {
-      live = boxes;
-      const again = pair => pair && (partOf(pair.board, pair.id, picked.line) || pair);
-      if (picked) picked = { ...picked, from: again(picked.from), to: again(picked.to) };
-      drawRead();
+    // The parts of the running app by layer id, as boxes from the frame's own
+    // corner with how each one looks, or null for what the last check read. What was
+    // picked there and has no layer is by its node.
+    setLive(parts) {
+      live = parts;
+      const board = active();
+      for (const part of board?.built || []) {
+        const now = live?.[layerOf(part)];
+        // The words in an element have a box of their own.
+        part.box = now ? shift(part.tag === '#text' && now.words || now, board) : part.checked.box;
+        part.look = now?.look || part.checked.look;
+      }
+      hover = hover?.side === 'built' ? { ...hover, pair: renew(hover.pair) || hover.pair } : null;
+      const from = renew(picked?.from, picked?.line);
+      picked = from ? { ...picked, from, to: renew(picked.to, picked.line) } : null;
+      // A page that loaded again has forgotten what it showed.
+      shownAt = '';
       paint();
     },
-    // Parts picked in the running app, as {layer, name, box}. One that Figma
-    // has no layer for is the build's alone.
-    pick(from, to = null) {
+    // The pointer there, as {x, y, part, node}, from the frame's corner. It can be
+    // over Figma before the app says that it left.
+    point(at) {
       const board = active();
-      const pair = part => part && board && ((part.layer && pairById(board, part.layer))
-        || { board, id: null, name: part.name, figma: null, built: { name: part.name, box: shift(part.box, board) } });
-      const next = pair(from) ? { from: pair(from), to: pair(to) } : null;
-      picked = next;
-      aimedAt = pairKey();
-      select(next);
+      if (!board || (!at && mouse)) return;
+      hover = pointer = null;
+      if (at) {
+        const x = board.x + at.x, y = board.y + at.y;
+        hover = { side: 'built', node: at.node, pair: partInApp(board, at) };
+        pointer = { side: 'built', x, y, part: partAt(board.built.filter(part => part.match && inApp(part)), x, y) };
+      }
+      paint();
     },
-    // ⌥ pressed or let go in the running app, which had the keyboard.
-    setAlt: down => setAlt(down && Boolean(picked && hover)),
-    aim: () => JSON.parse(pairKey()),
+    // A press there picks the part under it, as one here does.
+    press({ alt, at }) {
+      if (active()) pickPart(partInApp(active(), at), alt);
+    },
+    // ⌥ pressed or let go there.
+    setAlt,
     guides: () => (active() ? guides.of(active().key) : { x: [], y: [] }),
-    // Whether the running app is laid out other than when the run checked it.
-    changedSince() {
-      const board = active();
-      return Boolean(live && board?.elements.some(({ id, box }) => id && (!live[id]
-        || ['x', 'y', 'width', 'height'].some(key => Math.abs(shift(live[id], board)[key] - box[key]) > CLOSE))));
+    // How the running app finds each part of the frame: {layer id: selector}, and
+    // which of those are the words in what it finds.
+    selectors() {
+      const matched = (active()?.built || []).filter(part => layerOf(part));
+      return { layers: Object.fromEntries(matched.map(part => [layerOf(part), part.selector])), words: matched.filter(part => part.tag === '#text').map(layerOf) };
     },
+    // What Orc could not match on this frame, from its own corner.
+    rest() {
+      const board = active();
+      return { layers: board.rest.layers.map(({ id, box }) => ({ id, x: box.x - board.x, y: box.y - board.y, width: box.width, height: box.height })),
+        elements: board.rest.elements.map(({ id }) => id) };
+    },
+    // Whether the running app is laid out other than when the run checked it.
+    changedSince: () => Boolean(live && active()?.built.some(part => part.layer && (!inApp(part)
+      || ['x', 'y', 'width', 'height'].some(key => Math.abs(part.box[key] - part.checked.box[key]) > CLOSE)))),
     // Rulers in the strips round the running app; a guide drags out of them too.
     rule(node) {
       node.innerHTML = RULERS;

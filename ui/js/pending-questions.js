@@ -1,3 +1,5 @@
+import { showToast } from './toast.js';
+
 const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const drafts = new Map(), sending = new Set(), errors = new Map();
 const acknowledgements = new Set();
@@ -131,6 +133,6 @@ export function renderCodexQuestions(host, runId, meta, announce, refresh) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not open the session.');
       announce('Session opened in the terminal');
-    } catch (error) { announce(error.message); }
+    } catch (error) { showToast(error.message); }
   };
 }

@@ -3,10 +3,10 @@ import { finishedText, prVerb, writePr as sendPr } from './handover.js';
 import { harnessMark } from '/js/agent-marks.js';
 import { createTurnNav } from '/js/chat.js';
 import { TURN_OUTLINE_MIN } from '/js/chat-timeline.js';
-import { threadRunning, threadStateLabel } from '/js/plugin-threads.js';
+import { ampThreadNotice, ampThreadUrl, threadRunning, threadStateLabel } from '/js/plugin-threads.js';
 import { promptComposerHtml } from '/js/prompt-composer.js';
 import { compactAge } from '/js/filters.js';
-import { keepToastsClearOf } from '/js/toast.js';
+import { keepToastsClearOf, showToast } from '/js/toast.js';
 
 const shipRequest = 'Use your “ship” prompt for this project to ship these changes. If you can’t load it or the target is unclear, stop and ask me. Report what was pushed or merged.';
 const reportRequest = 'Prepare this change for Orc. Commit on a separate branch, run the checks and finish with the orc-amp-report from my original request. Leave pushing and merging to Orc.';
@@ -78,6 +78,10 @@ export function mount(base, refreshList, updateState, showWaiting) {
   const archive = get('.amp-archive');
   const request = get('.amp-request');
   const drafts = new Map();
+  function draftFor(id) {
+    if (!drafts.has(id)) drafts.set(id, { text: '', pending: [] });
+    return drafts.get(id);
+  }
   const lifetime = new AbortController();
   let scope;
   let active;
@@ -176,6 +180,10 @@ export function mount(base, refreshList, updateState, showWaiting) {
     }
   }
 
+  function busyWith(draft) {
+    return !!(draft.writing || draft.posting || draft.archiving || draft.checking);
+  }
+
   function handover() {
     const work = active?.handover;
     const draft = active?.draft;
@@ -184,7 +192,7 @@ export function mount(base, refreshList, updateState, showWaiting) {
     const finished = active?.finishId && !active.reason && !draft.pending.length && !draft.uncertain;
     done.hidden = !!active?.error || !(ready || problem || finished);
     if (done.hidden) return;
-    const busy = !!(active.writing || draft.posting || draft.archiving || draft.checking);
+    const busy = busyWith(draft);
     archive.hidden = !finished;
     archive.disabled = busy || !!draft.text;
     archive.textContent = draft.archiving ? 'Archiving…' : 'Archive';
@@ -198,7 +206,7 @@ export function mount(base, refreshList, updateState, showWaiting) {
     done.querySelector('p span').textContent = problem || summary;
     pr.hidden = !work?.action;
     pr.disabled = busy;
-    pr.textContent = prVerb(work?.action)[active.writing ? 'busy' : 'label'];
+    pr.textContent = prVerb(work?.action)[draft.writing ? 'busy' : 'label'];
     const run = done.querySelector('a');
     run.hidden = !work?.runId;
     run.href = '#' + encodeURIComponent(work?.runId || '');
@@ -208,15 +216,51 @@ export function mount(base, refreshList, updateState, showWaiting) {
     if (!done.hidden && !request.hidden && !request.disabled) prepare(active.handover ? reportRequest : shipRequest);
   });
 
-  archive.addEventListener('click', async () => {
-    if (done.hidden || archive.hidden || archive.disabled ||
-        !confirm('Archive this thread in Amp? You can restore it in Amp.')) return;
-    const { draft, path, finishId } = active;
+  archive.addEventListener('click', () => {
+    if (!done.hidden && !archive.hidden && !archive.disabled) archiveThread(active.id, scope, active.finishId);
+  });
+
+  async function archiveThread(id, account, finishId, name) {
+    const here = active?.id === id;
+    const path = '/api/amp-threads/' + encodeURIComponent(id);
+    if ((scope !== undefined && scope !== account) || (here && (active.error || active.finishId !== finishId))) {
+      showToast('Check the latest reply before archiving this thread.');
+      return;
+    }
+    const draft = draftFor(id);
+    if (draft.archiving || draft.verifyingArchive) return;
+    // Leaving during a send stops the chat reader. A finished card alone
+    // cannot tell us whether Amp received the pending message.
+    if (!here && draft.pending.length && !draft.text && !draft.uncertain && !busyWith(draft)) {
+      draft.verifyingArchive = true;
+      let data;
+      try {
+        const response = await fetch(path, { cache: 'no-store', signal: lifetime.signal });
+        if (response.ok) data = await response.json();
+      } catch { /* Keep the pending send until delivery is confirmed. */ }
+      draft.verifyingArchive = false;
+      if (lifetime.signal.aborted || drafts.get(id) !== draft || active?.id === id) return;
+      if (data?.scope !== account || data.finishId !== finishId || !Array.isArray(data.messages)
+          || draft.text || draft.uncertain || busyWith(draft)) {
+        showToast('Check the latest reply before archiving this thread.');
+        return;
+      }
+      reconcile({ draft, prompt: data.prompt }, data.messages);
+    }
+    if (draft.text || busyWith(draft) || draft.pending.length || draft.uncertain) {
+      showToast(draft.text ? 'Send or clear the draft before archiving.' : 'Wait for Amp to finish before archiving.');
+      return;
+    }
+    const what = name ? `“${name}”` : 'this thread';
+    if (!confirm(`Archive ${what} in Amp? You can restore it in Amp.`)) return;
+    scope = account;
     draft.archiving = true;
     draft.error = '';
-    reader?.abort();
-    clearTimeout(timer);
-    controls();
+    if (here) {
+      reader?.abort();
+      clearTimeout(timer);
+      controls();
+    }
     let result;
     try {
       const response = await fetch(path + '/archive', {
@@ -226,31 +270,35 @@ export function mount(base, refreshList, updateState, showWaiting) {
       result = await response.json();
     } catch { /* Check the list before offering another attempt. */ }
     draft.archiving = false;
-    if (lifetime.signal.aborted) return;
-    refreshList();
-    if (active?.draft !== draft) return;
+    if (lifetime.signal.aborted || scope !== account) return;
+    refreshList(result?.archived ? id : null);
     if (result?.archived) {
-      location.hash = 'new';
+      if (active?.id === id) location.hash = 'new';
       return;
     }
-    draft.error = result?.error || 'Archive unconfirmed. Check this thread in Amp.';
+    const error = result?.error || 'Archive unconfirmed. Check this thread in Amp.';
+    if (active?.draft !== draft) return showToast(error);
+    draft.error = error;
     controls();
     read();
-  });
+  }
 
   async function writePr() {
     const session = active;
-    if (!session || session.writing || done.hidden || pr.hidden || pr.disabled) return;
-    session.writing = true;
+    if (!session?.draft || session.draft.writing || done.hidden || pr.hidden || pr.disabled) return;
+    session.draft.writing = true;
     session.prError = '';
     handover();
     const result = await sendPr(session.path, scope, lifetime.signal);
     if (lifetime.signal.aborted) return;
-    session.writing = false;
+    session.draft.writing = false;
     session.prError = result.error || '';
     // Coming straight back shows the run, not the button just pressed.
     if (result.runId) session.handover = { ...session.handover, action: '', runId: result.runId };
-    if (session !== active) return;
+    if (session !== active) {
+      if (active?.draft === session.draft) handover();
+      return;
+    }
     handover();
     if (result.runId) location.hash = encodeURIComponent(result.runId);
   }
@@ -361,8 +409,7 @@ export function mount(base, refreshList, updateState, showWaiting) {
       clearLog();
     }
     if (!session.draft) {
-      session.draft = drafts.get(session.id) || { text: '', pending: [] };
-      drafts.set(session.id, session.draft);
+      session.draft = draftFor(session.id);
       input.value = session.draft.text;
     }
     const draft = session.draft;
@@ -415,6 +462,28 @@ export function mount(base, refreshList, updateState, showWaiting) {
     if (!log.childElementCount && !data.prompt && !status.textContent) status.textContent = 'No messages yet.';
   }
 
+  let notice;
+  function clearNotice() {
+    notice?.remove();
+    notice = null;
+    link.hidden = dock.hidden = false;
+  }
+
+  function unavailable(session, message) {
+    session.error = message;
+    session.cursor = null;
+    session.messages = [];
+    session.rows = [];
+    clearLog();
+    title.textContent = 'Amp thread';
+    get('.amp-place').textContent = activity.textContent = status.textContent = '';
+    loading.hidden = link.hidden = dock.hidden = true;
+    if (!notice) {
+      notice = ampThreadNotice(session.id, message);
+      scroll.prepend(notice);
+    } else if (notice.firstElementChild.textContent !== message) notice.firstElementChild.textContent = message;
+  }
+
   async function read() {
     clearTimeout(timer);
     reader?.abort();
@@ -431,27 +500,22 @@ export function mount(base, refreshList, updateState, showWaiting) {
       // the initial position and current turn only once its styles apply.
       await styled;
       if (signal.aborted || session !== active) return;
-      if (response.ok && !offline) render(session, data);
-      else {
-        session.error = data.error || 'Cannot load this thread. Open it in Amp.';
-        loading.hidden = true;
-        clearLog();
-        session.messages = [];
-        session.cursor = null;
-        session.rows = [];
-        title.textContent = 'Amp thread';
-        get('.amp-place').textContent = '';
-        activity.textContent = '';
-        prompt.hidden = true;
-        composer.hidden = true;
-        done.hidden = true;
-        status.textContent = session.error;
+      if (!response.ok || offline) {
+        unavailable(session, data?.error || 'This thread is unavailable in Orc.');
+        // For a missing thread, check again on return to the page without
+        // polling the whole list while the notice is on screen.
+        if (data?.code === 'not-listed') return;
+      } else {
+        if (!Array.isArray(data?.messages) || !data.title) throw new Error('Incomplete Amp conversation');
+        clearNotice();
+        render(session, data);
       }
     } catch {
       if (signal.aborted || session !== active) return;
       session.cursor = null;
       session.error = 'Could not refresh this conversation. Trying again…';
-      controls();
+      if (!session.messages.length) unavailable(session, session.error);
+      else controls();
     }
     const waiting = session.draft?.pending.length || session.draft?.uncertain || threadRunning(session.state) ||
       (!session.state && session.messages.at(-1)?.role === 'user');
@@ -547,6 +611,7 @@ export function mount(base, refreshList, updateState, showWaiting) {
   function hide() {
     clearTimeout(timer);
     reader?.abort();
+    clearNotice();
     if (active?.draft && scroll.clientHeight) {
       active.draft.top = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2 ? null : scroll.scrollTop;
     }
@@ -559,19 +624,19 @@ export function mount(base, refreshList, updateState, showWaiting) {
   function show(id, card) {
     if (active?.id === id) return;
     hide();
-    if (!/^T-[a-zA-Z0-9-]{8,64}$/.test(id)) {
+    if (!ampThreadUrl(id)) {
       location.hash = 'new';
       return;
     }
     active = { id, path: '/api/amp-threads/' + id, messages: [], card, state: card?.state, attention: card?.attention };
     title.textContent = card?.title || 'Amp thread';
-    link.href = 'https://ampcode.com/threads/' + id;
+    link.href = ampThreadUrl(id);
     root.hidden = false;
     controls();
     title.focus({ preventScroll: true });
     read();
   }
-  return { show, hide, navigate, dispose() {
+  return { show, hide, navigate, archiveThread, dispose() {
     hide();
     lifetime.abort();
     docked.disconnect();

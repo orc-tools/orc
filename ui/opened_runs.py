@@ -6,8 +6,8 @@ run, or a review of a pull request. Each opened run carries `openedByRun` in
 its meta and a `related` link in `relationships.json`. This module reports
 where each opened run has got to for `orc-start-run --list` and for the news
 the opener gets (`deliver_opened_news` in serve.py), and checks for likely
-duplicate active or queued runs before launching. The opener never presses
-Start work or Ship for you.
+duplicate active or queued runs before launching. The opener presses Start
+work or Ship only when you ask it to in its Chat (`orc-run`).
 """
 from __future__ import annotations
 
@@ -28,6 +28,16 @@ def opened_by(meta):
     """The run that opened this one, or None."""
     opener = meta.get(META_KEY) if isinstance(meta, dict) else None
     return opener if run_relationships.valid_run_id(opener) else None
+
+
+LINKED_KEY = "openedByLinked"
+
+
+def opened_from(meta, peer, chat):
+    """Whether chat `chat` on linked computer `peer` opened this run. None
+    when the run was opened before Orc saved that."""
+    mark = meta.get(LINKED_KEY)
+    return (mark.get("peer"), mark.get("runId")) == (peer, chat) if isinstance(mark, dict) else None
 
 
 def builds_by_plan(rows):
@@ -134,8 +144,8 @@ def progress(run_id, meta, launches, meta_of, *, pending=False, rows=()):
 
 
 STAGES = {"plan-ready": "plan ready", "at-ship": "at Ship",
-          "stopping": "stopping watch", "stopped": "watch stopped", "build-failed": "build failed"}
-WAITS_FOR_USER = ("plan-ready", "at-ship")
+          "stopping": "stopping watch", "stopped": "watch stopped", "build-failed": "build failed", "merge-stopped": "merge stopped"}
+WAITS_FOR_USER = ("plan-ready", "at-ship", "merge-stopped")
 
 
 def overview(states):

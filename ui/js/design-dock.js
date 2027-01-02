@@ -44,8 +44,7 @@ export async function mountDesignDock({ slot, signal, app, runId, slug, line }) 
 
   const bench = createBench(root.querySelector('.fd-stage'), {
     runId, signal, sides: ['figma'], keep: `${runId}:app`,
-    onAim: (from, to) => app.tell({ type: 'aim', from, to }),
-    onAlt: down => app.tell({ type: 'alt', down }),
+    onShow: shown => app.tell({ type: 'show', shown }),
     onGuides: guides => app.tell({ type: 'guides', ...guides }),
     onPan: (x, y) => app.tell({ type: 'scroll', x, y }),
     onLine: key => bench.revealComment(key),
@@ -74,7 +73,7 @@ export async function mountDesignDock({ slot, signal, app, runId, slug, line }) 
     drawNote();
   }
 
-  app.setDesign({ root: frame.nodeId, layers: frame.built.layers, guides: bench.guides() });
+  app.setDesign({ root: frame.nodeId, ...bench.selectors(), guides: bench.guides() });
   return {
     changed,
     onDesign(message) {
@@ -82,12 +81,9 @@ export async function mountDesignDock({ slot, signal, app, runId, slug, line }) 
         origin = message.origin;
         placed = true;
         if (!origin) bench.setLive(null);
-      } else if (message.event === 'layers') {
-        bench.setLive(Object.keys(message.boxes).length ? message.boxes : null);
-        // A page that loaded again has forgotten the pair.
-        const [from, to] = bench.aim();
-        if (from) app.tell({ type: 'aim', from, to });
-      } else if (message.event === 'aim') bench.pick(message.from, message.to);
+      } else if (message.event === 'layers') bench.setLive(Object.keys(message.boxes).length ? message.boxes : null);
+      else if (message.event === 'point') bench.point(message.at);
+      else if (message.event === 'press') bench.press(message);
       else if (message.event === 'alt') bench.setAlt(message.down);
     },
   };

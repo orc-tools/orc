@@ -4,9 +4,10 @@ measurements under Checks.
 
 Orc does not read a run's frames: the run's agent does, with Figma's MCP server,
 and keeps what it read with ``orc-figma`` (``figma_design.py``). This only reads
-those files. Automations read a file's comments by asking Claude
-(``figma_comments.py``). Connecting is ``figma_login.py``'s, and opens a browser,
-so only Orc on this Mac may press it.
+those files, but for two buttons that ask Claude: the Design tab's, for the parts
+it could not match itself (``figma_match.py``), and Automations', for a file's
+comments (``figma_comments.py``). Connecting is ``figma_login.py``'s, and opens a
+browser, so only Orc on this Mac may press it.
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ import run_checks
 from . import figma_comments as comments
 from . import figma_design as design
 from . import figma_login as login
+from . import figma_looks as looks
+from . import figma_match as match
 
 RUN_ROUTE = re.compile(r"/api/figma/runs/([A-Za-z0-9][A-Za-z0-9._-]{0,120})(/design)?")
 LOGIN_ROUTE = "/api/figma/login"
@@ -32,6 +35,7 @@ class Service:
     def __init__(self, context):
         self.context = context
         self.logins = login.Logins(context["config_dir"], context["home"])
+        self.matches = match.Matches(self.logins)
 
     def _run(self, run_id):
         run_dir = Path(self.context["runs_dir"]()) / run_id
@@ -69,9 +73,30 @@ class Service:
         run_dir, meta = self._run(run_id)
         if run_dir is None:
             return None
-        links = design.run_links(run_dir) if self._preview() else design.keep_links(run_dir)
-        return {**design.design_payload(run_dir, links),
-                "connection": self.logins.state(*login.run_agent(run_dir, meta), meta.get("repoPath"))}
+        if self._preview():
+            links = design.run_links(run_dir)
+        else:
+            links = design.keep_links(run_dir)
+            for slug in design.frame_slugs(run_dir):
+                # A run from before Orc read how layers look still has Figma's answers in its log.
+                design.renew_outline(run_dir, slug)
+                if looks.of(run_dir, slug) is None:
+                    design.quietly(design.folder(run_dir, slug) / looks.FILE, lambda slug=slug: looks.keep(run_dir, slug))
+        data = design.design_payload(run_dir, links)
+        for frame in data["frames"]:
+            frame.update(self.matches.about(run_dir, frame["slug"]))
+        return {**data, "connection": self.logins.state(*login.run_agent(run_dir, meta), meta.get("repoPath"))}
+
+    def work_out(self, run_id, slug, step, layers, elements):
+        """POST /api/figma/runs/<id>/design: read how the rest of a frame looks, or
+        have Claude match the parts the tab could not. Its next reading says how it went."""
+        run_dir, _meta = self._run(run_id)
+        if run_dir is None:
+            return None
+        if slug not in design.frame_slugs(run_dir):
+            raise design.FigmaError("This frame is no longer in the run. Open the tab again.")
+        self.matches.start(run_dir, slug, step, layers, elements)
+        return self.design(run_id)
 
     def say(self, run_id, slug, says, press=None):
         """POST /api/figma/runs/<id>/design: what the user said on lines of the
@@ -133,7 +158,7 @@ class Service:
             handler.send_error(405)
             return True
         if tab:
-            return self._handle_say(handler, run_id)
+            return self._handle_design(handler, run_id)
         data = handler.read_json_object(4 * 1024)
         if data is None or data.get("action") not in ACTIONS or (not run_id and data["action"] == "carry-on"):
             return self.respond(handler, 400, {"error": "action must be one of %s" % ", ".join(ACTIONS)})
@@ -164,14 +189,17 @@ class Service:
             return self.respond(handler, 409, {"error": str(error)})
         return self.respond(handler, 200, self.card(run_id) if run_id else self.status())
 
-    def _handle_say(self, handler, run_id):
+    def _handle_design(self, handler, run_id):
         data = handler.read_json_object(64 * 1024)
-        if data is None or data.get("action") != "say":
-            return self.respond(handler, 400, {"error": "action must be say"})
+        action = data.get("action") if data else None
+        if action not in ("say", *match.STEPS):
+            return self.respond(handler, 400, {"error": "action must be say, %s" % " or ".join(match.STEPS)})
         if self._preview():
-            return self.respond(handler, 409, {"error": "Answer in Orc itself, not from a preview."})
+            return self.respond(handler, 409, {"error": "%s in Orc itself, not from a preview." % ("Answer" if action == "say" else "Ask Claude")})
+        slug = str(data.get("frame") or "")
         try:
-            body = self.say(run_id, str(data.get("frame") or ""), data.get("says"), data.get("press"))
+            body = self.say(run_id, slug, data.get("says"), data.get("press")) if action == "say" \
+                else self.work_out(run_id, slug, action, data.get("layers"), data.get("elements"))
         except (design.FigmaError, run_checks.CheckError, OSError) as error:
             return self.respond(handler, 409, {"error": str(error)})
         return self.respond(handler, 200 if body is not None else 404, body or {"error": "No such run."})

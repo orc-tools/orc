@@ -112,11 +112,24 @@ export function homeMedia(container, { prompt, changed, message, dragEnded }) {
   // manifests while it is open, even with more than 64 older favourites.
   const manifests = new Map(), tiles = new Map();
   let unavailable = new Map();
+  // A big picture is painted some frames after it loads, and the dark fade
+  // must not get there first.
+  const markPictured = async (tile, picture) => {
+    await picture?.decode().catch(() => {});
+    tile.dataset.state = 'picture';
+  };
   const sameFile = (a, b) => a && b && a.version[0] === b.version[0] && a.version[1] === b.version[1];
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) if (entry.isIntersecting) {
       const video = entry.target;
-      if (video.dataset.poster) video.poster = video.dataset.poster;
+      if (video.dataset.poster) {
+        video.poster = video.dataset.poster;
+        // A clip never says that its poster has arrived, and WebKit then
+        // reads no frame of the clip either.
+        const poster = new Image();
+        poster.onload = () => markPictured(video.closest('.home-tile'), poster);
+        poster.src = video.poster;
+      }
       video.src = video.dataset.src;
       observer.unobserve(video);
     }
@@ -331,6 +344,7 @@ export function homeMedia(container, { prompt, changed, message, dragEnded }) {
     const tile = document.createElement('figure');
     tile.className = 'home-tile';
     tile.dataset.homeRefKey = key;
+    tile.dataset.state = 'waiting';
     const name = esc(asset.title);
     tile.innerHTML = `<div class="home-picture">
       <button type="button" class="home-open" data-track="Preview merge">
@@ -356,6 +370,7 @@ export function homeMedia(container, { prompt, changed, message, dragEnded }) {
       openGroup(group, assets.get(key), open, favourites);
     };
     const media = open.firstElementChild;
+    media.addEventListener(asset.video ? 'loadeddata' : 'load', () => markPictured(tile, asset.video ? null : media), { once: true });
     media.onerror = () => {
       if (tiles.get(key) === tile) failedPreview(asset);
     };

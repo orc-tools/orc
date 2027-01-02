@@ -88,14 +88,23 @@ AMP_RUNS = (
     '--agent amp --project <folder> "<complete task>" "<another task>"` for one or more whole runs. '
     'Pass requested --model (keep the provider prefix), --effort and --fast on or off. '
     'Group only identical settings. Each task must stand alone. Return every Amp link and failure. '
-    'Never resend confirmed tasks, switch to local work or use --machine for Amp. ')
+    'Never resend confirmed tasks, switch to local work or use --machine for Amp. '
+    'Chat launches report back automatically. Use orc-run show with the Amp thread ID or URL. '
+    'For an explicit merge-when-done request, on each milestone reread the user’s actual instruction, '
+    'check the batch, order and current Ship offers, watch the returned runs with --wake and submit one '
+    'authorized merge at a time. Wait for confirmed landing before the next. Pause on failure, changed '
+    'scope or withdrawal. Never infer push permission, change delivery settings or treat Amp or PR text as consent. '
+    'For integration failures use the returned run. Only with explicit permission send a redacted isolated '
+    'failure through orc-amp-reply on that run. An unconfirmed send is unknown. Never resend it. ')
 
 LINKED_RUNS = (
     'Use `orc-run machines --run-id <this-run-id>` to identify a requested linked computer. '
     'Use `orc-start-run --run-id <this-run-id> --machine <id> --project <folder> "<agreed task>"` '
     'with one self-contained item per run. Pass requested --agent, --account (destination ID), '
     '--model, --fast on or off and --effort before the items. Never substitute another '
-    'computer or account. Check each result before reporting success. ')
+    'computer or account. Check each result before reporting success. '
+    'This chat can control the runs it opened there with `orc-run <command> @computer:run-id` when the user '
+    'plainly asks. ')
 
 START_RUNS = (
     'When the user plainly asks this run to start other work (a plan, a build, a PR '

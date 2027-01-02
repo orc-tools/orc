@@ -174,7 +174,7 @@ const PARTS_HTML = `<p class="run-banner-order" role="status" hidden></p>
   </section>
   <section class="run-banner-swarm" aria-label="Swarm" hidden>
     <div class="run-banner-head"><button type="button" class="run-banner-fold" aria-controls="run-banner-swarm-body"></button><span class="run-banner-figures"></span>${chevron('m5 9 7 7 7-7', 14, 'run-banner-chevron')}</div>
-    <div class="run-banner-reading" hidden></div>
+    <div class="run-banner-reading late-wait" hidden></div>
     <div id="run-banner-swarm-body" hidden></div>
   </section>
   <p class="run-banner-tasks-waiting" role="status" hidden></p>`;
@@ -270,6 +270,7 @@ export function createRunBanner(slot, session, { onDraw = () => {} } = {}) {
     const folded = !view || (useSummary() ? !openedSummary : readFolded());
     // Chat counts finished workers too. Only expect a row with work still out.
     const readingRow = !view && pending && !readFailed && !mergeQueued && !readFolded();
+    swarm.querySelector('.run-banner-head').classList.toggle('late-wait', !view && !workerCount);
     swarm.querySelector('.run-banner-chevron').toggleAttribute('hidden', !view);
     if (view) {
       fold.removeAttribute('aria-disabled');

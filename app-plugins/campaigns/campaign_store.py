@@ -21,6 +21,8 @@ import stat
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
+from copy import copy
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -68,7 +70,7 @@ DECISION_KINDS = ("included", "excluded", "decided")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
 DEFAULT_AUTOMATION_MODEL = "claude-sonnet-5-5"
 DEFAULT_EFFORT = "high"
 DRAFTS_LIMIT = 40
@@ -218,14 +220,14 @@ def _load_json(path, key):
     with open(path, "rb") as handle:
         raw = handle.read()
     if orc_crypto is not None and orc_crypto.is_encrypted_bytes(raw):
-        return json.loads(orc_crypto.decrypt_bytes(raw, key, FILE_DOMAIN).decode("utf-8"))
+        return json.loads(orc_crypto.decrypt_bytes(raw, orc_crypto.file_read_key(key), FILE_DOMAIN).decode("utf-8"))
     parsed = json.loads(raw.decode("utf-8"))
     if orc_crypto is not None and orc_crypto.is_envelope(parsed):
-        return orc_crypto.decrypt_json(parsed, key, FILE_DOMAIN)
+        return orc_crypto.decrypt_json(parsed, orc_crypto.file_read_key(key), FILE_DOMAIN)
     return parsed
 
 
-def _read_json(path: Path, default=None, *, key: bytes | None = None):
+def _read_json(path: Path, default=None, *, key: bytes | Callable[[], bytes | None] | None = None):
     try:
         if path.is_symlink() or not path.is_file():
             return default
@@ -234,7 +236,7 @@ def _read_json(path: Path, default=None, *, key: bytes | None = None):
         return default
 
 
-def _read_text(path: Path, default="", *, key: bytes | None = None):
+def _read_text(path: Path, default="", *, key: bytes | Callable[[], bytes | None] | None = None):
     try:
         if path.is_symlink() or not path.is_file():
             return default
@@ -589,6 +591,11 @@ def _one_at_a_time(change):
     @functools.wraps(change)
     def locked(self, *args, **kwargs):
         with self.lock:
+            # Keep the key that authenticated this edit through nested saves.
+            # Concurrent readers still use the original provider.
+            if callable(self.encryption_key):
+                self = copy(self)
+                self.encryption_key = self._key()
             return change(self, *args, **kwargs)
     return locked
 
@@ -604,17 +611,43 @@ class Store:
 
     def _key(self) -> bytes | None:
         if callable(self.encryption_key):
-            return self.encryption_key()
+            try:
+                return self.encryption_key()
+            except (OSError, ValueError) as error:
+                raise CampaignError(409, "Cannot read the encryption key.", "unreadable") from error
         return self.encryption_key if isinstance(self.encryption_key, (bytes, bytearray)) else None
 
     def _rj(self, path: Path, default=None):
-        return _read_json(path, default, key=self._key())
+        # Board, undo and automation writers build on these reads. Only a
+        # missing file can be treated as an empty starting point.
+        try:
+            if path.is_symlink():
+                raise ValueError("symbolic link")
+            return _load_json(path, self.encryption_key)
+        except FileNotFoundError:
+            return default
+        except (OSError, ValueError) as error:
+            raise CampaignError(409, f"Cannot read {path.name}. Check your encryption key.", "unreadable") from error
 
     def _wj(self, path: Path, value):
         _write_json(path, value, key=self._key())
 
     def _rt(self, path: Path, default=""):
-        return _read_text(path, default, key=self._key())
+        return _read_text(path, default, key=self.encryption_key)
+
+    def _editable_text(self, slug, name):
+        path = self._require_dir(slug) / name
+        try:
+            if path.is_symlink():
+                raise ValueError("symbolic link")
+            if orc_crypto is None:
+                return path.read_text(encoding="utf-8")
+            raw, _ = orc_crypto.read_maybe_encrypted_bytes(path, FILE_DOMAIN, self.encryption_key)
+            return raw.decode("utf-8")
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError) as error:
+            raise CampaignError(409, f"Cannot read {name}. Check your encryption key.", "unreadable") from error
 
     def _wa(self, path: Path, data: bytes):
         _write_atomic(path, data, key=self._key())
@@ -647,13 +680,21 @@ class Store:
                 out.append(entry.name)
         return out
 
+    def _readable_records(self):
+        for slug in self.slugs():
+            try:
+                meta = self.load_meta(slug)
+            except CampaignError:
+                continue
+            yield slug, meta
+
     def resolve(self, name):
         """The record `name` means to a command: its own id first, as every
         run and note from before vaults has it, or its vault's."""
         if name in self.slugs():
             return name
-        for slug in self.slugs():
-            if (self._rj(self.root / slug / CAMPAIGN_JSON) or {}).get("vault") == name:
+        for slug, meta in self._readable_records():
+            if meta.get("vault") == name:
                 return slug
         return name
 
@@ -760,7 +801,7 @@ class Store:
 
     def find_by_linear(self, project_id: str) -> dict | None:
         """The feature that links Linear project `project_id`, open ones first."""
-        found = [meta for meta in map(self.load_meta, self.slugs())
+        found = [meta for _, meta in self._readable_records()
                  if any(project["projectId"] == project_id for project in meta["linearProjects"])]
         return min(found, key=lambda meta: meta["done"], default=None)
 
@@ -905,15 +946,15 @@ class Store:
         raw = text.encode("utf-8")
         if len(raw) > CONTEXT_MAX_BYTES:
             raise invalid("context.md exceeds 256 KB.")
-        self._wa(folder / CONTEXT_MD, raw)
         meta = self.load_meta(slug)
+        self._wa(folder / CONTEXT_MD, raw)
         meta["contextUpdatedAt"] = now_iso()
         self.save_meta(slug, meta)
         return text
 
     @_one_at_a_time
     def append_context(self, slug: str, addition: str, section: str | None = None) -> str:
-        current = self.read_context(slug).rstrip()
+        current = self._editable_text(slug, CONTEXT_MD).rstrip()
         add_clean = str(addition or "").strip()
         if not add_clean:
             return current
@@ -932,14 +973,15 @@ class Store:
         folder = self._require_dir(slug)
         if not isinstance(text, str):
             raise invalid("Decisions must be text.")
+        meta = self.load_meta(slug)
         self._wa(folder / DECISIONS_MD, text.encode("utf-8"))
-        self.save_meta(slug, self.load_meta(slug))
+        self.save_meta(slug, meta)
         return parse_decisions(text)
 
     @_one_at_a_time
     def append_decision(self, slug: str, kind: str, title: str, rationale: str = "", ref: str = "", date: str = "") -> dict:
         block = format_decision_block(kind, title, rationale=rationale, ref=ref, date=date)
-        current = self.read_decisions_text(slug).rstrip()
+        current = self._editable_text(slug, DECISIONS_MD).rstrip()
         if not current:
             meta = self.load_meta(slug)
             current = _seed_decisions(meta["name"]).rstrip()
@@ -949,7 +991,7 @@ class Store:
 
     @_one_at_a_time
     def delete_decision(self, slug: str, decision_id: str) -> list[dict]:
-        text = self.read_decisions_text(slug)
+        text = self._editable_text(slug, DECISIONS_MD)
         entries = parse_decisions(text)
         target = next((e for e in entries if e["id"] == decision_id), None)
         if not target:
@@ -1289,33 +1331,39 @@ class Store:
         upcoming.sort(key=lambda r: r["at"])
         return upcoming[:8]
 
-    def list(self, runs_dir: Path | str | None = None) -> list[dict]:
-        slugs = self.slugs()
-        if not slugs:
-            return []
-        # Only the open project needs individual rows and link candidates.
-        states = {}
+    def counted(self, records, runs_dir) -> dict[str, dict]:
+        """Add run counts to the requested records without loading their automations."""
+        if not records:
+            return {}
+        runs = {}
         assigned = {}
         waiting, working = set(), set()
         for rid, run, _ in self.run_summaries(runs_dir):
             if run.get("route") == CHAT_ROUTE:
                 continue
-            states[rid] = _classify_run(run)[0]
+            runs[rid] = run
             if run.get("status") in ("awaiting-gate", "running"):
                 (waiting if run["status"] == "awaiting-gate" else working).add(rid)
             slug = run.get("campaign")
-            if isinstance(slug, str):
+            if isinstance(slug, str) and slug in records:
                 assigned.setdefault(slug, set()).add(rid)
-        rows = []
-        for slug in slugs:
-            try:
-                meta = self.load_meta(slug)
-            except CampaignError:
-                # One record that cannot be read hides itself, not the rest.
-                continue
+        rows = {}
+        for slug, meta in records.items():
             linked = assigned.get(slug, set()).union(meta.get("linkedRuns") or [])
-            counts = self._counts(states.get(rid, "other") for rid in linked)
-            auto_state = self.read_automations(slug)
+            counts = self._counts(_classify_run(runs[rid])[0] if rid in runs else "other" for rid in linked)
+            rows[slug] = {**meta, "runCounts": counts, "needsYou": len(linked & waiting), "working": len(linked & working)}
+        return rows
+
+    def list(self, runs_dir: Path | str | None = None) -> list[dict]:
+        counted = self.counted(dict(self._readable_records()), runs_dir)
+        rows = []
+        for slug, meta in counted.items():
+            counts = meta["runCounts"]
+            try:
+                auto_state = self.read_automations(slug)
+            except CampaignError:
+                continue
+            rows.append(meta)
             ready_drafts = sum(1 for d in auto_state["drafts"] if d.get("status") == "ready")
             linear = meta.get("linear") or {}
             total_issues = linear.get("issuesTotal") or 0
@@ -1326,11 +1374,7 @@ class Store:
                 pct = round((counts["merged"] / counts["total"]) * 100)
             else:
                 pct = 0
-            rows.append({
-                **meta,
-                "runCounts": counts,
-                "needsYou": len(linked & waiting),
-                "working": len(linked & working),
+            meta.update({
                 "readyDrafts": ready_drafts,
                 "automationsCount": sum(1 for i in auto_state["items"] if i.get("enabled", True)),
                 "progressPercent": pct,
@@ -1411,8 +1455,7 @@ class Store:
                 return self.load_meta(explicit_slug)
         if not run_id:
             return None
-        for slug in self.slugs():
-            cmeta = self.load_meta(slug)
+        for _, cmeta in self._readable_records():
             if run_id in (cmeta.get("linkedRuns") or []):
                 return cmeta
         return None

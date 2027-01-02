@@ -298,8 +298,8 @@ export function overviewHeadHtml(data) {
 
 export const emptyHtml = () => `<div class="ev-empty"><h3>No evals yet</h3>
   <p>An eval gives the same task to several models and scores what each one did. Every one you run is kept here with its pictures, its scores and who won.</p>
-  <p>Start with the benchmark: four small jobs in a practice shop, each scored against an answer key. To compare models on a task of your own, start a new conversation and pick Evals from the Build button’s menu.</p>
-  <p class="ev-actions"><button type="button" class="ev-btn is-main" data-ev-benchmark>Run the benchmark</button><a class="ev-btn" href="#new">New conversation</a></p></div>`;
+  <p>Start with the benchmark: four small jobs in a practice shop, each scored against an answer key. To compare models on a task of your own, start a new run and pick Evals from the Build button’s menu.</p>
+  <p class="ev-actions"><button type="button" class="ev-btn is-main" data-ev-benchmark>Run the benchmark</button><a class="ev-btn" href="#new">New run</a></p></div>`;
 
 // ---------- One eval ----------
 

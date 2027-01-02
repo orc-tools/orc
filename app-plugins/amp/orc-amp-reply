@@ -44,21 +44,31 @@ def main(argv=None):
     parser.add_argument("--text-file", required=True, type=Path)
     args = parser.parse_args(argv)
     runs = Path(os.environ.get("ORC_RUNS_DIR") or Path.home() / ".orc" / "runs")
+    attempted = False
     try:
-        thread = json.loads((runs / args.run_id / "meta.json").read_text())["ampThread"]["id"]
+        meta = json.loads((runs / args.run_id / "meta.json").read_text())
+        thread = meta["ampThread"]["id"]
         text = args.text_file.read_text().strip()
         chat = ask(thread)
         if chat["reason"]:
             raise ValueError(chat["reason"])
-        # The same words after the same messages are the same send, so a repeat is safe.
-        once = hashlib.sha256(json.dumps([args.run_id, len(chat["messages"]), text]).encode()).hexdigest()[:40]
+        # A retry after Amp has replied still belongs to the original request.
+        once = hashlib.sha256(json.dumps([args.run_id, thread, text]).encode()).hexdigest()[:40]
+        attempted = True
         accepted = ask(thread + "/messages", {"text": text, "scope": chat["scope"], "requestId": once})["accepted"]
     except (OSError, KeyError, TypeError, ValueError) as error:
-        print("orc-amp-reply: not sent: %s" % error, file=sys.stderr)
+        if attempted:
+            print("Amp send unknown. Check the thread before retrying. Do not send another message.", file=sys.stderr)
+        else:
+            print("orc-amp-reply: not sent: %s" % error, file=sys.stderr)
         return 1
     link = "[the Amp thread](http://127.0.0.1:%d/#amp-thread/%s)" % (port(), thread)
-    print("Sent to Amp. When it finishes, press **Update PR** in %s." % link if accepted else
-          "Amp did not confirm the message. Check %s before sending it again." % link)
+    success = "Sent to %s. Orc will bring back a passing report." if meta.get("openedByRun") else (
+        "Sent to Amp. When it finishes, press **Update PR** in %s.")
+    if not accepted:
+        print("Amp send unknown. Check %s. Do not resend." % link, file=sys.stderr)
+        return 1
+    print(success % link)
     return 0
 
 

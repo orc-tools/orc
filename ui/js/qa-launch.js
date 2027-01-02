@@ -3,7 +3,7 @@
 // a linked laptop unless it chose its own window (qaOwnWindow in qa-picker.js).
 import { showToast } from './toast.js';
 import { loadStyles } from './lazy-css.js';
-import { esc, runById, versionedFileUrl } from './core.js';
+import { esc, keepRecent, runById, versionedFileUrl } from './core.js';
 import { qaOwnWindow } from './qa-picker.js';
 import { pluginEnabled } from './harnesses.js';
 import { isDone, isFinalReady, isOrchestrationWorker, isPlanningClosed, isPlanningComplete, isPlanUnseen, isPlanningRun, isQaRun, isQuestionRun } from './run-presentation.js';
@@ -148,11 +148,21 @@ export function walkthroughCount(slides) {
     recordings && `${recordings} ${recordings === 1 ? 'recording' : 'recordings'}`].filter(Boolean).join(' and ');
 }
 
-export async function readWalkthroughSummary(id, signal) {
-  const response = await fetch(`/api/runs/${encodeURIComponent(id)}/qa/summary`,
+// The last QA summary read for each run. Chat and QA are drawn again on every
+// visit, so they start from this and then read it afresh.
+const summaries = new Map(); // run id → { key, data }
+export const keepQaSummary = (run, data) => keepRecent(summaries, run.id, { key: walkthroughKey(run), data }, 24);
+export const lastQaSummary = run => summaries.get(run.id)?.data;
+// Only while the run's saved evidence is what it was read from.
+export const currentQaSummary = run => (summaries.get(run.id)?.key === walkthroughKey(run) ? lastQaSummary(run) : null);
+
+export async function readWalkthroughSummary(run, signal) {
+  const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/qa/summary`,
     { cache: 'no-store', signal }).catch(() => null);
   if (response?.status === 401 || response?.status === 403) return {};
-  return response?.ok ? response.json().catch(() => null) : null;
+  const data = response?.ok ? await response.json().catch(() => null) : null;
+  if (data) keepQaSummary(run, data);
+  return data;
 }
 
 export function walkthroughButtonHtml(runId, slides) {

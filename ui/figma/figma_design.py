@@ -20,6 +20,9 @@ the frame's node id with ``-`` for ``:``:
 - ``check.json``: the last measurement, with ``built.png`` the built page's
   picture of the frame's element, ``boxes.json`` every element in it, and
   ``judged.json`` the visual notes and regressions in shared components.
+- ``looks.json``: how the frame's layers look, from Figma's code for them
+  (``figma_looks.py``), and ``matches.json`` which element is which layer, for
+  the ones Claude worked out in the Design tab (``figma_match.py``).
 - ``talk.jsonl``: what you and the agent said about each line of the Design
   tab, one entry a line. It outlives a new reading and a new check, and the
   server and ``orc-figma`` both add to it, so it is only ever added to.
@@ -71,7 +74,8 @@ CHOICES_MAX = 4
 TITLE_MAX = 60
 SAYS_MAX = 200  # The most lines one press can answer; design-tab.js sends no more.
 SETTLED = ("kept", "done")
-RULES = 2  # compare()'s rules; a check judged by older ones is judged again when it is read.
+RULES = 3  # compare()'s rules; a check judged by older ones is judged again when it is read.
+OUTLINE = 2  # parse_metadata()'s rules; the Design tab reads an older frame's outline again from the run's log.
 THIN = 2  # A part this thick or thinner is drawn as a line.
 DIVIDER = re.compile(r"divider|separator|hairline", re.I)
 BLEED = 100  # The most Figma adds round a frame when it exports its picture.
@@ -383,7 +387,9 @@ def _number(value):
 
 def parse_metadata(text):
     """The layer tree in get_metadata's XML: each layer's id, name, type and
-    box, its x and y relative to its parent, as Figma gives them."""
+    box, its x and y relative to its parent, as Figma gives them. A layer that is
+    hidden in Figma is left out with all it holds: the picture does not show it,
+    so a build that has nothing for it is right."""
     text = str(text or "")
     # Only the outline: Figma may add guidance around it that holds < or >.
     opening = re.search(r"<([A-Za-z][\w-]*)\b[^<>]*\bid=", text)
@@ -401,7 +407,7 @@ def parse_metadata(text):
 
     def layer(element):
         box = [_number(element.get(key)) for key in ("x", "y", "width", "height")]
-        children = [layer(child) for child in element]
+        children = [layer(child) for child in element if child.get("hidden") != "true"]
         return {"id": node_id(element.get("id")) or element.get("id") or "",
                 "name": " ".join(str(element.get("name") or element.tag).split())[:40],
                 "type": element.tag, "x": box[0] or 0.0, "y": box[1] or 0.0,
@@ -423,6 +429,37 @@ def find_layer(tree, wanted):
         if found:
             return found
     return None
+
+
+def quietly(path, change):
+    """Write a run's file without making the run look busy: opening a tab is not
+    activity. The tab opens all the same when there is nothing to write, or no room."""
+    path = Path(path)
+    try:
+        stamps = {item: item.stat() for item in (path, path.parent) if item.exists()}
+        change()
+        for item in (path, path.parent):
+            was = stamps.get(item) or stamps[path.parent]
+            os.utime(item, ns=(was.st_atime_ns, was.st_mtime_ns))
+    except OSError:
+        pass
+
+
+def renew_outline(run_dir, slug):
+    """A frame recorded by older rules, with its layers read again from the same
+    answer of Figma's, which the run's log still holds."""
+    path = folder(run_dir, slug) / "frame.json"
+    frame = read_json(path, {}) or {}
+    if frame.get("outline") == OUTLINE or frame.get("source") != "figma" or not isinstance(frame.get("layers"), dict):
+        return
+    told = turn_log_answer(run_dir, "get_metadata", frame.get("nodeId"), frame.get("fileKey"))
+    try:
+        layers = find_layer(parse_metadata(answer_text(told)), frame["nodeId"])
+    except FigmaError:
+        layers = None
+    # The log can hold a newer answer than the one that was recorded, of a frame that changed since.
+    same = layers and all(layers[side] == frame["layers"].get(side) for side in ("width", "height"))
+    quietly(path, lambda: write_json(path, {**frame, "outline": OUTLINE, **({"layers": layers} if same else {})}))
 
 
 def nearby_frames(trees, node):

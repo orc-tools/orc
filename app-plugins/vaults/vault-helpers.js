@@ -31,6 +31,28 @@ function vaultHue(slug) {
   for (const char of String(slug ?? '')) hash = (hash * 31 + char.codePointAt(0)) % 360;
   return hash;
 }
+// The hue, in OKLCH, that a picture's pixels (RGBA, as a canvas gives them)
+// show most of, or null when next to nothing in it has a colour.
+function vaultPictureHue(pixels) {
+  const light = value => (value <= 10 ? value / 255 / 12.92 : ((value / 255 + .055) / 1.055) ** 2.4);
+  const bands = Array.from({ length: 24 }, () => ({ chroma: 0, a: 0, b: 0 }));
+  let seen = 0;
+  for (let at = 0; at < pixels.length; at += 4) {
+    if (pixels[at + 3] < 128) continue;
+    const [red, green, blue] = [light(pixels[at]), light(pixels[at + 1]), light(pixels[at + 2])];
+    const l = Math.cbrt(.4122214708 * red + .5363325363 * green + .0514459929 * blue);
+    const m = Math.cbrt(.2119034982 * red + .6806995451 * green + .1073969566 * blue);
+    const s = Math.cbrt(.0883024619 * red + .2817188376 * green + .6299787005 * blue);
+    const a = 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, b = .0259040371 * l + .7827717662 * m - .808675766 * s;
+    const band = bands[Math.floor(((Math.atan2(b, a) / Math.PI + 2) % 2) * 12) % 24];
+    seen += 1;
+    band.chroma += Math.hypot(a, b);
+    band.a += a;
+    band.b += b;
+  }
+  const most = bands.reduce((best, band) => (band.chroma > best.chroma ? band : best));
+  return most.chroma > seen * .01 ? Math.round((Math.atan2(most.b, most.a) * 180 / Math.PI + 360) % 360) % 360 : null;
+}
 // A tiny note still shows a sliver, so no listed note has an empty bar.
 function vaultMeterPercent(size, largest) {
   const bytes = Number(size) || 0;
@@ -199,12 +221,12 @@ async function vaultCompose(item, { post, openNative, open = () => window.open('
   const result = await post(item);
   const { project, prompt } = result.data;
   const id = `vault-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  let error = result.ok && typeof prompt === 'string' ? '' : result.data.error || 'Orc could not open a new conversation. Try again.';
+  let error = result.ok && typeof prompt === 'string' ? '' : result.data.error || 'Orc could not open New run. Try again.';
   if (!error) {
     try {
       const { NEW_CONV_HANDOFF_KEY } = await import('/js/qa-dev-server.js');
       localStorage.setItem(NEW_CONV_HANDOFF_KEY, JSON.stringify({ id, project: project || '', prompt }));
-    } catch { error = 'Orc could not hand this to a new conversation. Try again.'; }
+    } catch { error = 'Orc could not hand this to New run. Try again.'; }
   }
   if (error) {
     opened?.close();
@@ -233,7 +255,7 @@ function vaultKeepDraft(slug, text) {
 // END TESTABLE: vault helpers
 
 export {
-  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultSizeLabel, vaultToolLabel,
+  VAULT_NOTE_LIMIT, VAULT_SOUL_LIMIT, vaultBuildSource, vaultByteLength, vaultCountLabel, vaultHue, vaultLink, vaultMeterPercent, vaultMode, vaultNotePath, vaultNoteUrl, vaultPageUrl, vaultPictureHue, vaultSizeLabel, vaultToolLabel,
   vaultBuildEndedLine, vaultPageGesture, vaultPageRequest, vaultPageState, vaultPageStore, vaultPermalink, vaultTrustsLink,
   VAULT_PAGE_TOO_LONG, VAULT_PAGE_WAIT_MS, vaultPageAnswer, VAULT_COMPOSE_PRESS, vaultCompose, vaultKeepDraft, vaultQueue, vaultReadDraft,
 };

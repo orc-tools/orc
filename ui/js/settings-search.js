@@ -70,33 +70,21 @@ function settingsSearchWordBoundary(text, index) {
   return !/[\p{L}\p{N}]/u.test(text[index - 1]);
 }
 
-function settingsSearchDamerau(a, b, maxDist) {
-  const al = a.length;
-  const bl = b.length;
-  if (Math.abs(al - bl) > maxDist) return maxDist + 1;
-  if (!al) return bl;
-  if (!bl) return al;
-  const dp = Array.from({ length: al + 1 }, () => new Array(bl + 1).fill(0));
-  for (let i = 0; i <= al; i++) dp[i][0] = i;
-  for (let j = 0; j <= bl; j++) dp[0][j] = j;
-  for (let i = 1; i <= al; i++) {
-    let rowMin = maxDist + 1;
-    for (let j = 1; j <= bl; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let best = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost,
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        best = Math.min(best, dp[i - 2][j - 2] + 1);
-      }
-      dp[i][j] = best;
-      if (best < rowMin) rowMin = best;
-    }
-    if (rowMin > maxDist) return maxDist + 1;
-  }
-  return dp[al][bl];
+// Settings allows at most two edits. Skip matching letters and branch only at
+// a mismatch, so we never need a distance table or more than two nested calls.
+function settingsSearchDamerau(a, b, budget, i = 0, j = 0) {
+  if (Math.abs((a.length - i) - (b.length - j)) > budget) return budget + 1;
+  while (i < a.length && a[i] === b[j]) { i++; j++; }
+  if (i === a.length || j === b.length) return (a.length - i) + (b.length - j);
+  if (!budget) return 1;
+
+  const swap = a[i] === b[j + 1] && a[i + 1] === b[j];
+  return 1 + Math.min(
+    settingsSearchDamerau(a, b, budget - 1, i + 1, j + 1),
+    settingsSearchDamerau(a, b, budget - 1, i + 1, j),
+    settingsSearchDamerau(a, b, budget - 1, i, j + 1),
+    swap ? settingsSearchDamerau(a, b, budget - 1, i + 2, j + 2) : budget,
+  );
 }
 
 function settingsSearchCompactRanges(indices) {
@@ -947,8 +935,8 @@ export function buildSettingsIndex(overrides = {}) {
       section: 'sounds', sectionLabel: 'Sounds', title: 'Notifications',
       snippet: 'Choose alerts for runs, reviews and vaults, linked computers and signed-in iPhones',
       pill: '', pillTone: 'green', icon: SETTINGS_SEARCH_ICON_MAP.sounds,
-      keywords: ['notification', 'pop-up', 'alerts', 'push', 'linked computers', 'machines', 'devices', 'vaults', 'iphone', 'review', 'pull request', 'fix everything', 'address feedback'],
-      controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Review planned or fixes ready Vault is ready Vault proposal waiting Pop-up',
+      keywords: ['notification', 'pop-up', 'alerts', 'push', 'linked computers', 'machines', 'devices', 'vaults', 'iphone', 'phone', 'hold', 'at your computer', 'away', 'review', 'pull request', 'fix everything', 'address feedback'],
+      controlsText: 'Plan is ready Input is needed Question answered Ready to merge Merged Finished without merging Review planned or fixes ready Vault is ready Vault proposal waiting Pop-up Hold phone alerts while you’re at your computer',
       href: '#settings/sounds/notifications', anchor: 'notifications', tab: 'sounds',
       jumpNote: 'Jumps to Alerts in Sounds.', openLabel: 'Open in Sounds →',
       preview: { kind: 'switch-card', legend: 'Alerts', control: 'set-alert-phone', switchLabel: 'Also send these alerts to signed-in iPhones',
@@ -1309,8 +1297,8 @@ export function buildSettingsIndex(overrides = {}) {
       snippet: 'Link Orcs on your other laptops over Wi-Fi to switch windows between them',
       pill: '',
       pillTone: 'muted',
-      keywords: ['run list', 'combined', 'separate', 'alias', 'rename', 'linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync', 'headless', 'server', 'address'],
-      controlsText: 'Link with my other computers Find Orcs on this Wi-Fi',
+      keywords: ['run list', 'combined', 'separate', 'alias', 'rename', 'linked laptops', 'laptop', 'mac', 'link', 'pair', 'wifi', 'wi-fi', 'machine', 'computer', 'switch', 'sync', 'headless', 'server', 'address', 'chats', 'control', 'merge', 'permission'],
+      controlsText: 'Link with my other computers Let their chats control runs they opened here Find Orcs on this Wi-Fi',
       icon: SETTINGS_SEARCH_ICON_MAP.devices,
       href: '#settings/account/linked-laptops',
       anchor: 'linked-laptops',

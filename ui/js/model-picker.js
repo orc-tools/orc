@@ -8,6 +8,8 @@ import { harnessFor, knownHarness, localLaunch } from './harnesses.js';
 import { boltIcon, effortLabel, fastLabel, knownAgentLabel, launchFastChoice, launchTakesEffort, ncAgentOptions, timeLimitName } from './launch-options.js';
 import { EVALS_MAX_CANDIDATES, EVALS_MIN_CANDIDATES, knownLaunchModel, launchModels, matchesTrial, sameEvalsPick } from './launch-selection.js';
 import { DESKTOP_MEDIA, PHONE_MEDIA } from './layout-media.js';
+import { autoUpdate, computePosition, flip, offset, shift, size } from '../vendor/orc-ds.min.js';
+import { safePadding } from './floating.js';
 
 const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.2 2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9Z"/></svg>';
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -391,9 +393,10 @@ class OrcModelPicker extends HTMLElement {
     this.footFields = new MutationObserver(this.syncFoot);
     this.footSize = new ResizeObserver(() => this.updatePresentation());
     this.mobileMedia = matchMedia(PHONE_MEDIA);
-    this.floatSide = null;
-    this.updatePresentation = () => {
+    const summary = this.shadowRoot.querySelector('summary');
+    this.updatePresentation = async () => {
       if (!this.details.open || this.inline) return;
+      this.positionRequest = null;
       const viewportTop = window.visualViewport?.offsetTop || 0;
       const viewportHeight = window.visualViewport?.height || window.innerHeight;
       // An iPad keeps the desktop shell even when the keyboard leaves less
@@ -417,51 +420,45 @@ class OrcModelPicker extends HTMLElement {
         // layer keeps the phone sheet bounded by the viewport instead.
         this.setPopover(true);
       } else {
-        const floating = this.hasAttribute('floating');
-        if (!floating) this.setPopover(false);
-        const anchor = this.shadowRoot.querySelector('summary').getBoundingClientRect();
+        const floating = this.hasAttribute('floating') && !!this.panel.showPopover;
+        this.setPopover(floating);
+        const anchor = summary.getBoundingClientRect();
         const labelId = floating ? this.getAttribute('aria-labelledby') : null;
         const labelBox = labelId ? this.getRootNode()?.getElementById?.(labelId)?.getBoundingClientRect() : null;
-        const anchorTop = labelBox && labelBox.bottom <= anchor.top + 4 && labelBox.top >= anchor.top - 32
-          ? labelBox.top
-          : anchor.top;
-        const viewportLeft = window.visualViewport?.offsetLeft || 0;
-        const viewportWidth = window.visualViewport?.width || window.innerWidth;
-        const width = Math.min(440, viewportWidth - 32);
-        const spaceBelow = Math.max(0, viewportTop + viewportHeight - anchor.bottom - 16);
-        const spaceAbove = Math.max(0, anchorTop - viewportTop - 16);
-        // The pill's right edge moves as its settings change under the pointer, so a panel with a foot hangs from its left.
-        const wantedLeft = this.foot.hidden ? anchor.right - width : anchor.left;
-        const floatLeft = Math.max(viewportLeft + 16, Math.min(wantedLeft, viewportLeft + viewportWidth - width - 16));
-        if (floating) {
-          this.panel.style.setProperty('--float-left', `${floatLeft}px`);
-          this.setPopover(true);
-        }
+        const labelHeight = labelBox && labelBox.bottom <= anchor.top + 4 && labelBox.top >= anchor.top - 32
+          ? anchor.top - labelBox.top : 0;
         // The foot adds its own height, so it never costs the list a row.
         const footHeight = this.foot.offsetHeight;
         const cap = (this.trials ? MULTIPLE_MAX_HEIGHT : FLOAT_MAX_HEIGHT) + footHeight;
         this.panel.style.setProperty('--foot-height', `${footHeight}px`);
         this.panel.style.setProperty('--float-max-height', `${cap}px`);
-        const natural = this.panel.offsetHeight;
-        let side = this.floatSide || 'below';
-        if (side === 'below' && natural > spaceBelow && spaceAbove > spaceBelow) side = 'above';
-        else if (side === 'above' && natural > spaceAbove && spaceBelow > spaceAbove) side = 'below';
-        this.floatSide = side;
-        const available = side === 'below' ? spaceBelow : spaceAbove;
-        const sideCap = Math.max(0, Math.min(cap, Math.floor(available)));
-        this.panel.style.setProperty('--float-max-height', `${sideCap}px`);
-        this.panel.dataset.side = side;
+        // Keep the chosen side while filtering. The pill's right edge moves
+        // as its settings change, so a panel with a foot hangs from its left.
+        const align = floating && this.foot.hidden ? 'end' : 'start';
+        const bounds = { boundary: [], padding: safePadding(8) };
+        bounds.padding.left += 8;
+        bounds.padding.right += 8;
+        const request = this.positionRequest = computePosition(summary, this.panel, {
+          strategy: floating ? 'fixed' : 'absolute',
+          placement: `${this.floatSide || 'bottom'}-${align}`,
+          middleware: [
+            offset(({ placement }) => placement.startsWith('top') ? 8 + labelHeight : 8),
+            flip({ ...bounds, crossAxis: false, flipAlignment: false }),
+            shift(bounds),
+            size({ ...bounds, apply: ({ availableHeight }) => {
+              if (this.positionRequest !== request) return;
+              const height = Math.max(0, Math.min(cap, Math.floor(availableHeight)));
+              this.panel.style.setProperty('--float-max-height', `${height}px`);
+            } }),
+          ],
+        });
+        const { x, y, placement } = await request;
+        if (this.positionRequest !== request) return;
+        this.floatSide = placement.split('-')[0];
+        this.panel.dataset.side = this.floatSide === 'top' ? 'above' : 'below';
+        this.panel.style.setProperty(floating ? '--float-left' : '--panel-left', `${Math.round(x)}px`);
         if (floating) {
-          const height = this.panel.offsetHeight;
-          const top = side === 'below'
-            ? Math.min(anchor.bottom + 8, viewportTop + viewportHeight - 8 - height)
-            : Math.max(viewportTop + 8, anchorTop - 8 - height);
-          this.panel.style.setProperty('--float-left', `${Math.round(floatLeft)}px`);
-          this.panel.style.setProperty('--float-top', `${Math.round(Math.max(viewportTop + 8, top))}px`);
-        } else {
-          const hostRect = this.getBoundingClientRect();
-          const desiredLeft = Math.max(viewportLeft + 16, Math.min(anchor.left, viewportLeft + viewportWidth - width - 16));
-          this.panel.style.setProperty('--panel-left', `${Math.round(desiredLeft - hostRect.left)}px`);
+          this.panel.style.setProperty('--float-top', `${Math.round(y)}px`);
         }
       }
     };
@@ -495,11 +492,6 @@ class OrcModelPicker extends HTMLElement {
     this.shadowRoot.addEventListener('keydown', event => this.onKeydown(event));
     this.closeOutside = event => {
       if (!this.inline && !event.composedPath().includes(this)) this.close();
-    };
-    this.onViewportScroll = event => {
-      if (!this.details.open) return;
-      if (event.target === this.panel || this.shadowRoot.contains(event.target)) return;
-      this.updatePresentation();
     };
   }
 
@@ -569,10 +561,6 @@ class OrcModelPicker extends HTMLElement {
     this.footFields.observe(this, { subtree: true, attributeFilter: ['hidden'] });
     this.footSize.observe(this.foot);
     this.syncFoot();
-    window.addEventListener('resize', this.updatePresentation);
-    window.addEventListener('scroll', this.onViewportScroll, { capture: true, passive: true });
-    window.visualViewport?.addEventListener('resize', this.updatePresentation);
-    window.visualViewport?.addEventListener('scroll', this.updatePresentation);
   }
 
   disconnectedCallback() {
@@ -586,10 +574,6 @@ class OrcModelPicker extends HTMLElement {
     this.mobileMedia.removeEventListener('change', this.updatePresentation);
     this.footFields.disconnect();
     this.footSize.disconnect();
-    window.removeEventListener('resize', this.updatePresentation);
-    window.removeEventListener('scroll', this.onViewportScroll, { capture: true });
-    window.visualViewport?.removeEventListener('resize', this.updatePresentation);
-    window.visualViewport?.removeEventListener('scroll', this.updatePresentation);
   }
 
   set selection(state) {
@@ -676,6 +660,9 @@ class OrcModelPicker extends HTMLElement {
       delete this.panel.dataset.multiple;
       this.syncFoot();
     }
+    this.stopPositioning?.();
+    this.stopPositioning = null;
+    this.positionRequest = null;
     this.floatSide = null;
     delete this.details.dataset.sheet;
     delete this.panel.dataset.compact;
@@ -723,7 +710,7 @@ class OrcModelPicker extends HTMLElement {
     this.tabPicked = this.inline;
     this.shadowRoot.querySelector('.list').scrollTop = 0;
     this.renderPanel();
-    this.updatePresentation();
+    if (!this.inline) this.stopPositioning = autoUpdate(this.shadowRoot.querySelector('summary'), this.panel, this.updatePresentation);
     this.focusSearch();
     if (this.inline) {
       const row = this.shadowRoot.querySelector('.row[aria-current=true]');

@@ -316,9 +316,15 @@ def item_failures(cli, items, reply):
     return failures
 
 
+def scratch(prefix, parent=None):
+    """A temporary folder for a CLI, which may still be writing there when the
+    check ends: what cannot be removed then waits for ``sweep``."""
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+
+
 @contextlib.contextmanager
 def sandbox(prefix):
-    with tempfile.TemporaryDirectory(prefix=prefix) as folder:
+    with scratch(prefix) as folder:
         root = Path(folder).resolve()
         (root / "run").mkdir()
         (root / "work").mkdir()
@@ -329,8 +335,8 @@ def sandbox(prefix):
 
 
 def sweep(now=None, parents=None):
-    """Clear what a check left behind when its server died mid-probe: sandbox
-    folders over an hour old, and the Codex app server whose pid one holds."""
+    """Clear what a check left behind, such as when its server died mid-probe:
+    sandbox folders over an hour old, and the Codex app server whose pid one holds."""
     now = time.time() if now is None else now
     for parent in parents or {Path(tempfile.gettempdir()), Path("/tmp")}:
         for pattern in (SANDBOX_PREFIX % "*" + "*", SHORT_HOME_PREFIX + "*"):

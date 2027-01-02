@@ -9,6 +9,7 @@
 // (shipShown in ship-offer.js). A run without `offer` has it read here, and one
 // with `read`, the build its offer is for, is read again when that changes.
 import { $, announce, esc, holdInert, runById } from './core.js';
+import { bindZoom, Transform, zoomAround } from './zoom.js';
 import { projectIconHtml } from './filters.js';
 import { takesMarkup } from './image-feedback.js';
 import { isImageMenuOpen, closeImageMenu } from './image-menu.js';
@@ -276,20 +277,20 @@ function place() {
 // ---------- zoom ----------
 // Zooms both pictures. What is under the pointer stays under it in the picture
 // it is over, and the other shows the same part.
-function zoomTo(next, point = null) {
+function zoomTo(next, point = null, dx = 0, dy = 0) {
   next = Math.max(MIN, Math.min(zoomLevels.max, next));
+  if ((next === zoom && !dx && !dy) || !panes.some(({ size }) => size)) return;
   const pane = point && panes.find(({ crop, size }) => size && crop.contains(point.target));
-  if (next === zoom || !panes.some(({ size }) => size)) return;
-  if (pane) {
-    const box = pane.img.getBoundingClientRect();
-    spot = { x: (point.clientX - box.left) / box.width, y: (point.clientY - box.top) / box.height };
-  }
+  const before = pane?.img.getBoundingClientRect();
+  const to = pane && zoomAround(new Transform(zoom, before.left, before.top), next, point.clientX, point.clientY, dx, dy);
   zoom = next;
   layout();
   if (!pane || zoom === MIN) return;
+  // The crop can grow or move during layout. Share its new centre as a
+  // fraction of the picture, since the two originals can differ in size.
   const under = pane.crop.getBoundingClientRect(), box = pane.img.getBoundingClientRect();
-  spot.x -= (point.clientX - under.left - under.width / 2) / box.width;
-  spot.y -= (point.clientY - under.top - under.height / 2) / box.height;
+  spot.x = (under.left + under.width / 2 - to.x) / box.width;
+  spot.y = (under.top + under.height / 2 - to.y) / box.height;
   place();
 }
 function pan(dx, dy) {
@@ -596,6 +597,11 @@ function pictureMenu(event) {
 stage.addEventListener('contextmenu', pictureMenu);
 
 let drag = null;
+const pointers = bindZoom(stage, {
+  scale: () => zoom,
+  zoomBy: (by, point, dx, dy) => zoomTo(zoom * by, point, dx, dy),
+  scroll: scrollPictures,
+});
 // A shorter picture leaves part of its figure empty below the crop.
 const onBackdrop = target => target === stage || target?.matches('.pv-pic');
 // Check the menu before the document's pointerdown handler dismisses it.
@@ -604,39 +610,44 @@ window.addEventListener('pointerdown', event => {
   // Ctrl-click is a Mac's right click, and belongs to the picture's menu.
   if (event.button !== 0 || event.ctrlKey) return;
   if (!event.isPrimary) {
-    if (drag) drag.moved = true;
+    if (drag) {
+      drag.moved = true;
+      pointers.down(event);
+      stage.setPointerCapture(event.pointerId);
+    }
     return;
   }
   const backdrop = onBackdrop(event.target);
   if (!backdrop && !event.target.closest('.pv-crop:not(.pv-missing)')) return;
-  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, target: event.target, backdrop };
+  drag = { moved: false, target: event.target, backdrop };
+  pointers.down(event);
   stage.setPointerCapture(event.pointerId);
 }, true);
 stage.addEventListener('pointermove', event => {
-  if (drag?.id !== event.pointerId) return;
-  const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-  if (!drag.moved && Math.hypot(dx, dy) <= 4) return;
-  Object.assign(drag, { moved: true, x: event.clientX, y: event.clientY });
+  if (!drag) return;
+  const last = pointers.move(event, drag.moved ? 0 : 4);
+  if (!last) return;
+  const dx = event.clientX - last.clientX, dy = event.clientY - last.clientY;
+  drag.moved = true;
   if (!drag.backdrop && zoom > MIN) { stage.classList.add('pv-panning'); pan(dx, dy); }
 });
-stage.addEventListener('pointerup', event => {
-  if (drag?.id !== event.pointerId || drag.moved) return;
-  if (drag.backdrop) {
+function lift(event) {
+  if (!pointers.up(event) || pointers.count) return;
+  stage.classList.remove('pv-panning');
+  const press = drag;
+  drag = null;
+  if (!press || press.moved || event.type !== 'pointerup') return;
+  if (press.backdrop) {
     if (onBackdrop(document.elementFromPoint(event.clientX, event.clientY))) closePairs();
     return;
   }
   // A click goes in once, and from any zoom all the way back.
-  zoomTo(zoom > MIN ? MIN : zoomLevels.click, { clientX: event.clientX, clientY: event.clientY, target: drag.target });
-});
-stage.addEventListener('lostpointercapture', () => { drag = null; stage.classList.remove('pv-panning'); });
+  zoomTo(zoom > MIN ? MIN : zoomLevels.click, { clientX: event.clientX, clientY: event.clientY, target: press.target });
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) stage.addEventListener(type, lift);
 
 let flick = { at: 0, turned: 0, size: 0, sum: 0 };
-stage.addEventListener('wheel', event => {
-  event.preventDefault();
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
-  const dx = event.deltaX * unit, dy = event.deltaY * unit;
-  // A trackpad's pinch comes as a wheel with Ctrl held.
-  if (event.ctrlKey) { zoomTo(zoom * Math.exp(-Math.max(-50, Math.min(50, dy)) * .01), event); return; }
+function scrollPictures(event, dx, dy) {
   if (zoom > MIN) { pan(-dx, -dy); return; }
   const by = Math.abs(dy) >= Math.abs(dx) ? dy : dx, size = Math.abs(by), now = event.timeStamp;
   const quiet = now - flick.at > FLICK_QUIET_MS;
@@ -646,7 +657,7 @@ stage.addEventListener('wheel', event => {
   if (flick.turned || Math.abs(flick.sum) < 24) return;
   flick.turned = now;
   step(flick.sum > 0 ? 1 : -1);
-}, { passive: false });
+}
 
 // The keys are taken before anything under the viewer hears them. A pop-up
 // over it, which can hold a text box, keeps its own.

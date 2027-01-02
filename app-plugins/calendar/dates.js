@@ -19,3 +19,9 @@ export function parseLocalDate(value) {
 export function timeRange(start, end) {
   return `${timeFmt.format(start)} – ${timeFmt.format(end)}`;
 }
+
+export function minutesText(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return hours ? `${hours} h${rest ? ` ${rest} min` : ''}` : `${rest} min`;
+}

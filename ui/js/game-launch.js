@@ -1,3 +1,4 @@
+import { preloadLiveStream } from './assets-stream-player.js';
 import { captureFps, isLiveSession } from './assets-streams.js';
 
 // Shared by the standalone Ship bar and the app-wide command palette.
@@ -29,6 +30,7 @@ export async function playGame(runId, launch) {
 
 export async function openBotViewer(runId, target, catalog) {
   const selected = Number(sessionStorage.getItem('orcCaptureFps:' + runId));
+  if (window === window.top) preloadLiveStream();
   const session = await requestStream(runId, target, captureFps(catalog.defaults, selected), true);
   if (!session.liveOnly || !isLiveSession(session, runId, target)) throw new Error('The game host could not start a live bot.');
   window.top.document.dispatchEvent(new CustomEvent('orc-watch-session', { detail: session }));

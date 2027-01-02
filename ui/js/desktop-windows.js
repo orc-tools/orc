@@ -59,7 +59,7 @@ export const canSplitTab = () => open.tabs > 1;
 
 const VIEW_NAMES = {
   settings: 'Settings', changelog: 'Settings', instructions: 'Settings', stats: 'Activity', timings: 'Activity',
-  servers: 'Server logs', vaults: 'Vaults', evals: 'Evals', new: 'New conversation',
+  servers: 'Server logs', vaults: 'Vaults', evals: 'Evals', new: 'New run',
 };
 function pageName() {
   const view = decodeURIComponent(location.hash.slice(1).split('/')[0]);

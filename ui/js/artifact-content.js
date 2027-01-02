@@ -15,6 +15,7 @@ import { loadStyles } from './lazy-css.js';
 import { showTabLoadError } from './chunk-load.js';
 import { $, IMG, TAB_LABELS, VID, adrLabel, announce, artifactPageUnloading, esc, externalizeLinks, fileUrl, highlightSeverity, mediaRoute, pendingArtifactFocus, renderedArtifactKey, resolveRelativeUrls, setPendingArtifactFocus, styleTldrs, syncArtifactTheme, versionedFileUrl, CONTROL_KEY } from './core.js';
 import { mediaKind } from './chat-timeline.js';
+import { watchInput } from './desktop-update.js';
 
 // TESTABLE: artifact textarea drafts
 function artifactTextareaDraftKey(textarea, index) {
@@ -266,6 +267,7 @@ export async function loadFile(run, key, load) {
         // EventTarget requires an AbortSignal from its own window realm.
         load.iframeAbortController = new w.AbortController();
         const iframeSignal = load.iframeAbortController.signal;
+        watchInput(w, iframeSignal);
         syncArtifactTheme(ifr);
         w.addEventListener('orc-actions-ready', () => {
           if (artifactLoadCanWrite(load, ifr)) bindArtifactTextareaDrafts(ifr, lk);

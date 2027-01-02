@@ -315,6 +315,21 @@ def _retire_workers(workers, *, wait=True, join_thread=True):
                 thread.join(timeout=RETIRE_WAIT_SECONDS + 1.0)
 
 
+def _read_from(path, pos):
+    """The bytes written to ``path`` after ``pos``, or b"" when there are none.
+
+    A turn's two logs are read 40 times a second and rarely have anything
+    new, and asking for the size costs a tenth of opening the file."""
+    try:
+        if os.stat(path).st_size <= pos:
+            return b""
+        with open(path, "rb") as src:
+            src.seek(pos)
+            return src.read()
+    except OSError:
+        return b""
+
+
 class _WarmWorker:
     def __init__(self, *, run_dir, process, spawned_at, fp, session_id, env,
                  warm_log_name, warm_log_path, warm_err_name, warm_err_path):
@@ -399,12 +414,7 @@ class _WarmWorker:
             self.cond.notify_all()
 
     def _drain_lines(self, info, *, flush_partial=False):
-        try:
-            with open(self.warm_log_path, "rb") as src:
-                src.seek(self.read_pos)
-                chunk = src.read()
-        except OSError:
-            return
+        chunk = _read_from(self.warm_log_path, self.read_pos)
         if not chunk:
             return
         if flush_partial:
@@ -454,12 +464,7 @@ class _WarmWorker:
                 )
 
     def _drain_err(self, info):
-        try:
-            with open(self.warm_err_path, "rb") as src:
-                src.seek(self.err_pos)
-                chunk = src.read()
-        except OSError:
-            return
+        chunk = _read_from(self.warm_err_path, self.err_pos)
         if not chunk:
             return
         self.err_pos += len(chunk)

@@ -1,6 +1,6 @@
 // Sidebar rows and project listings cross laptop boundaries. Chat, files, launches and
 // mutations run in the owning laptop's existing window.
-import { esc, showToast } from './core.js';
+import { esc, isOtherComputerWindow, showToast } from './core.js';
 import { leaveForLaptop } from './laptop-switch.js';
 
 export const LAPTOP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>';
@@ -361,7 +361,7 @@ async function poll(id, state, { refresh = false, split = false } = {}) {
     }
     const list = linkedList(id, preview || state, live.rows, missingArchive ? null : settled?.rows || [],
       missingMarks ? null : marks?.rows);
-    Object.assign(state, { live, settled, marks }, list);
+    Object.assign(state, { live, settled, marks, missingArchive }, list);
     setAsleep(state, false);
     state.read = true;
   } catch {
@@ -379,7 +379,10 @@ async function poll(id, state, { refresh = false, split = false } = {}) {
     }
   }
   if (sidebarLaptops().some(item => item.id === id)) changed();
-  else if (galleryOpen) document.dispatchEvent(new CustomEvent('orc:gallery-runs'));
+  else {
+    if (galleryOpen) document.dispatchEvent(new CustomEvent('orc:gallery-runs'));
+    if (chatOpen) document.dispatchEvent(new CustomEvent('orc:chat-linked-runs'));
+  }
 }
 
 export function selectSidebarLaptop(item) {
@@ -393,8 +396,67 @@ export function selectSidebarLaptop(item) {
   document.dispatchEvent(new CustomEvent('orc:sidebar-laptop'));
 }
 
-// Gallery uses the same snapshots as the sidebar. In Separate mode only
-// refresh the other computers while Gallery is actually on screen.
+// Only a mounted Chat or Gallery needs the rest of the lists in Separate mode.
+let chatOpen = false;
+export function watchChatRuns(open) {
+  chatOpen = open;
+  if (!open) return;
+  for (const item of launchLaptops) {
+    if (!item.current && !item.connect && item.href && !snapshots.has(item.id)) pollLaptop(item);
+  }
+}
+
+// Index each snapshot once, without retaining a superseded list.
+const openerIndexes = new WeakMap();
+function openerIndex(rows) {
+  if (openerIndexes.has(rows)) return openerIndexes.get(rows);
+  const byId = new Map(), byOpener = new Map();
+  for (const row of rows) {
+    byId.set(row.originalId, row);
+    const mark = row.meta.openedByLinked;
+    if (typeof mark?.peer !== 'string' || !/^[0-9a-f]{16}([0-9a-f]{48})?$/.test(mark.peer)) continue;
+    const key = linkedId(mark.peer.slice(0, 16), mark.runId);
+    if (!byOpener.has(key)) byOpener.set(key, []);
+    byOpener.get(key).push(row);
+  }
+  const index = { byId, byOpener };
+  openerIndexes.set(rows, index);
+  return index;
+}
+
+// The switcher's "self" is relative to the window. Chat links and the
+// opener's saved launch addresses use the computers' stable peer ids.
+export function linkedOpenedRuns(chat, launches = []) {
+  const current = launchLaptops.find(item => item.current)?.peerId;
+  const result = [];
+  for (const item of launchLaptops) {
+    if (item.current || item.connect || item.peerId === current || !/^[0-9a-f]{16}$/.test(item.peerId)) continue;
+    const state = snapshots.get(item.id);
+    if (!state?.runs.length) continue;
+    // Ignore transfer previews. Only the owner's lists and this chat's
+    // launch receipts can identify an opener, never a plain watch or title.
+    const { byId, byOpener } = openerIndex(state.runs);
+    const address = id => linkedId(item.peerId, id);
+    const children = new Set(byOpener.get(linkedId(current, chat)));
+    for (const id of launches) {
+      const ref = refForRunId(id);
+      if (ref?.owner !== item.peerId) continue;
+      const row = byId.get(ref.id);
+      if (row && row.meta.openedByLinked == null) children.add(row);
+    }
+    for (const row of children) {
+      const meta = { ...row.meta };
+      const qualify = run => ({ ...run, runId: address(run.runId) });
+      if (meta.startAfter?.runId) meta.startAfter = qualify(meta.startAfter);
+      if (Array.isArray(meta.waitFor?.runs)) meta.waitFor = { ...meta.waitFor, runs: meta.waitFor.runs.map(qualify) };
+      result.push({ ...row, meta, id: address(row.originalId), computer: item.name,
+        lastSeen: Boolean(item.asleep || !item.href || state.asleep || state.live?.stale || state.settled?.stale || state.missingArchive),
+        settled: Object.hasOwn(state.settledAt || {}, row.originalId) });
+    }
+  }
+  return result;
+}
+
 let galleryOpen = false;
 export function galleryComputers() {
   // Visibility in the sidebar is independent of Gallery. Connect phones
@@ -416,14 +478,15 @@ export function watchGallery(open) {
 
 export function updateLaptops(next, destinations = next) {
   const previous = sidebarLaptops();
+  const chatChanged = chatOpen && !next.length && JSON.stringify(launchLaptops) !== JSON.stringify(destinations);
   launchLaptops = destinations;
   laptops = next;
   if (sidebarLaptop) sidebarLaptop = destinations.find(item => item.id === sidebarLaptop.id && !item.current && item.href) || null;
   const shown = sidebarLaptops();
   let different = JSON.stringify(shown) !== JSON.stringify(previous);
-  // Keep a warm snapshot across picks, but only poll the displayed list.
+  // Keep a sleeping computer's last list until it is unlinked.
   for (const id of snapshots.keys()) {
-    const destination = destinations.find(item => item.id === id && !item.current && item.href);
+    const destination = destinations.find(item => item.id === id && !item.current && (item.href || (item.asleep && !item.connect)));
     if (!destination) {
       const removed = snapshots.get(id);
       if (removed?.refreshTimer) clearTimeout(removed.refreshTimer);
@@ -440,9 +503,14 @@ export function updateLaptops(next, destinations = next) {
       different = true;
     }
   }
-  if (galleryOpen) watchGallery(true);
+  if (chatOpen) {
+    for (const item of destinations) {
+      if (!item.connect && !shown.includes(item)) pollLaptop(item);
+    }
+  } else if (galleryOpen) watchGallery(true);
   document.dispatchEvent(new CustomEvent('orc:launch-laptops'));
   if (different) changed();
+  else if (chatChanged) document.dispatchEvent(new CustomEvent('orc:chat-linked-runs'));
 }
 
 // Separate needs only the live part for indicators on the other computers.
@@ -573,6 +641,15 @@ export function laptopLabel(owner, titled = true) {
 // Keep the launch destinations independent of sidebar grouping and visibility.
 export let launchLaptops = [];
 
+// The link lists no computers until another one is linked, so the name comes
+// from the config Orc answers with.
+let selfName = '';
+export function setSelfName(name) { selfName = name || ''; }
+export const thisComputer = () => launchLaptops.find(item => item.current)
+  || { id: 'self', name: selfName || 'this computer', current: true };
+// On a phone "this computer" would mean the phone, so a sentence names the computer.
+export const thisComputerPhrase = () => isOtherComputerWindow() ? thisComputer().name : 'this computer';
+
 export async function readLaunchProjects(id, previous) {
   const { rows, asleep, stale, etag, unchanged } = await readPart(id, 'projects?details=1', previous);
   const offline = asleep || stale;
@@ -670,6 +747,17 @@ export async function openLaptop(target, hash, payload, leave = leaveForLaptop, 
 export const phoneDraftBridge = globalThis.orcPhoneDraft || globalThis.webkit?.messageHandlers?.orcPhoneDraft;
 
 export const takeLaptopTransfer = take => exchange({ take });
+
+// Both view origins reach the viewer's Orc. A missing receipt (older host,
+// restart or interrupted switch) always leaves the source draft recoverable.
+export async function draftReceipt(draftRevision, saved = false) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    return (await exchange({ draftRevision, saved }, controller.signal)).saved === true;
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
 
 function arrival() {
   const url = new URL(location.href);

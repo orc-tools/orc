@@ -843,6 +843,8 @@ function alertsHtml(ui) {
         <p class="settings-hint" id="hint-alert-linked">Open an alert to switch to the computer it came from.</p>
         <orc-switch class="settings-check" name="set-alert-phone" id="set-alert-phone" data-alert="phone" label="Also send these alerts to signed-in iPhones" aria-describedby="hint-alert-phone" ${ui.eventAlerts?.phone === true ? 'checked' : ''}></orc-switch>
         <p class="settings-hint" id="hint-alert-phone">Choose which automation alerts each vault sends in its Automations settings.</p>
+        <orc-switch class="settings-check" name="set-alert-phone-hold" id="set-alert-phone-hold" data-alert="phoneHold" data-alert-default="on" label="Hold phone alerts while you’re at your computer" aria-describedby="hint-alert-phone-hold" ${ui.eventAlerts?.phoneHold !== false ? 'checked' : ''}></orc-switch>
+        <p class="settings-hint" id="hint-alert-phone-hold">A finished run waits up to two minutes, and reading it first skips the alert. Anything that needs you alerts straight away.</p>
       </div>
       <div id="custom-sounds" class="settings-custom-sounds">${customSoundsHtml()}</div>
     </div>

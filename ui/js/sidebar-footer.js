@@ -4,6 +4,7 @@
 // buttons can be reordered by drag (or Settings ribbon), and non-pinned items
 // can be hidden via right-click or Settings.
 
+import { leaveDesign } from './design-window.js';
 import { hideEmbeddedQa, showRunList } from './qa-host.js';
 import { isQaPageHash } from './qa-launch.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
@@ -461,6 +462,8 @@ function syncActiveDestination() {
       if (at.length > longest && (hash === at || hash.startsWith(`${at}/`))) [matched, longest] = [item, at.length];
     }
   }
+  // A plugin that is only on the Vaults page is part of it.
+  matched ||= pluginScreens().some(({ folder, href }) => folder && `#${hash}/`.startsWith(`${href}/`)) && $('vaults-btn');
   if (!matched && isLeftRail() && !isServerLogsHash(hash) && !document.documentElement.hasAttribute('data-qa-steps')) matched = runsBtn;
   for (const item of items) {
     const active = item === matched;
@@ -623,6 +626,7 @@ runsBtn?.addEventListener('click', () => {
     // A session opened from the QA page returns there; Runs goes on to a run.
     if (!isQaPageHash(location.hash.slice(1))) return;
   }
+  if (leaveDesign()) return;
   const swapped = showRunList();
   if (document.documentElement.hasAttribute('data-sidebar-collapsed')) {
     foldSidebar(false, { save: !swapped });

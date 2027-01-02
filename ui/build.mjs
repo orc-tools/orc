@@ -4,24 +4,34 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const here = realpathSync(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.dirname(here);
-const distDir = path.join(here, 'dist');
 const jsDir = path.join(here, 'js');
 
+// Older installs and runs already know this merge command. No compiler is
+// needed to retire their tracked output and combine the reviewed inventories.
+if (process.argv.includes('--sync-public-files')) {
+  syncPublicFilesInventory();
+  process.exit(0);
+}
+
 function loadEsbuild() {
+  // Releases build in a clean export/archive. Only the compiler comes from
+  // the development checkout, never the files being bundled.
+  const tools = process.argv[2] === '--tools' ? path.resolve(process.argv[3]) : root;
+  const require = createRequire(path.join(tools, 'package.json'));
   try {
     return require('esbuild');
   } catch {
     const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-      cwd: root,
+      cwd: tools,
       encoding: 'utf8',
+      env: cleanGitEnv(),
     }).trim();
     const fallback = path.join(common, 'orc-lint', 'npm', 'node_modules', 'esbuild', 'lib', 'main.js');
     if (existsSync(fallback)) return require(fallback);
@@ -51,13 +61,33 @@ function collectExports(source) {
   return [...names].sort();
 }
 
-// Clean previous build artifacts so stale hashed chunks do not accumulate.
-mkdirSync(distDir, { recursive: true });
-for (const name of readdirSync(distDir)) {
-  if (name.endsWith('.js') || name.endsWith('.css') || name === 'manifest.json') {
-    unlinkSync(path.join(distDir, name));
+// Everything the page is built from, and the files beside it that it could be.
+function sourcesDigest() {
+  const hash = createHash('sha256').update(`${process.version} ${esbuild.version}`);
+  const files = readdirSync(here, { recursive: true }).map(file => file.split(path.sep).join('/'))
+    .filter(file => /\.(?:m?js|css|html|json)$/.test(file) && !/^(?:dist|\.dist-[^/]*)\//.test(file));
+  for (const file of files.sort()) hash.update(`\0${file}\0${sha256Hex(readFileSync(path.join(here, file)))}`);
+  return hash.digest('hex');
+}
+
+const filesAndSizes = dir => readdirSync(dir).map(file => `${file} ${statSync(path.join(dir, file)).size}`);
+
+// bin/test asks before every run, and most runs find the page the last one built.
+// Leaving a branch that tracks ui/dist can have taken some of its files away.
+const sources = process.argv.includes('--if-changed') && sourcesDigest();
+const builtFrom = path.join(here, 'dist', '.built-from');
+if (sources && existsSync(builtFrom)) {
+  const [from, ...files] = readFileSync(builtFrom, 'utf8').split('\n');
+  const left = new Set(filesAndSizes(path.dirname(builtFrom)));
+  if (from === sources && files.every(file => left.has(file))) {
+    console.log('ui/dist is up to date');
+    process.exit(0);
   }
 }
+
+// Keep the previous page intact through every compiler pass and check.
+const distDir = mkdtempSync(path.join(here, '.dist-'));
+process.on('exit', () => rmSync(distDir, { recursive: true, force: true }));
 
 // 1. Bundle the core CSS files referenced by ui/index.html in exact cascade order,
 // and emit hashed minified files for secondary screens/panels loaded on demand.
@@ -112,6 +142,7 @@ const LAZY_CSS = new Set([
   '/plugin-threads.css',
   '/sidebar-batches.css',
   '/search-filter-picker.css',
+  '/project-order.css',
   '/notification-inbox.css',
   '/run-prompts.css',
   '/feedback-point.css',
@@ -212,7 +243,7 @@ const pass1 = await esbuild.build({
   logLevel: 'silent',
 });
 
-const relOutputKey = rel => path.posix.join('ui', 'dist', rel);
+const relOutputKey = rel => path.posix.join('ui', path.basename(distDir), rel);
 const mainKey = relOutputKey('main.js');
 const mainOut1 = pass1.metafile.outputs[mainKey];
 if (!mainOut1) throw new Error('Pass 1 did not emit ui/dist/main.js');
@@ -257,8 +288,9 @@ const lazyEntrySet = new Set(LAZY_VIEWS.map(([, inputPath]) => inputPath));
 // /js/plan-builds.js by plugins (feedback-recording), so emit both as named
 // lazy entries in manifest.bridge without pulling them into main.js.
 lazyEntrySet.add('ui/js/clip-player.js');
-if (existsSync(path.join(root, 'ui/js/plan-builds.js'))) {
-  lazyEntrySet.add('ui/js/plan-builds.js');
+// Calendar's Day imports waiting-runs.js the same way.
+for (const rel of ['ui/js/plan-builds.js', 'ui/js/waiting-runs.js']) {
+  if (existsSync(path.join(root, rel))) lazyEntrySet.add(rel);
 }
 for (const output of Object.values(pass1.metafile.outputs)) {
   for (const imp of output.imports || []) {
@@ -510,10 +542,29 @@ const manifest = {
 };
 
 writeFileSync(path.join(distDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-
-syncPublicFilesInventory(emittedFiles, { reconcileMerge: process.argv.includes('--sync-public-files') });
+if (sources) writeFileSync(path.join(distDir, '.built-from'), [sources, ...filesAndSizes(distDir)].join('\n'));
 
 const mainJsSize = readFileSync(path.join(distDir, 'main.js')).length;
+const target = path.join(here, 'dist');
+try {
+  renameSync(distDir, target);
+} catch (error) {
+  if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+  // Local rebuild: exchange directories in one operation, even if killed.
+  // Node's rename can't replace a nonempty directory. Both supported kernels
+  // offer an exchange; the exit handler now removes the old generation.
+  execFileSync('python3', ['-c', `
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+src, dst = map(os.fsencode, sys.argv[1:])
+if sys.platform == 'darwin':
+    result = libc.renamex_np(src, dst, 2)  # RENAME_SWAP
+else:
+    result = libc.renameat2(-100, src, -100, dst, 2)  # AT_FDCWD, RENAME_EXCHANGE
+if result:
+    raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+`, distDir, target]);
+}
 console.log(`Built ui/dist (${emittedFiles.length} assets, core.css=${coreCssBytes.length}B, main.js=${mainJsSize}B, version=${manifest.version})`);
 for (const [k, v] of Object.entries(chunks)) {
   console.log(`  chunk ${k}: ${v} (${readFileSync(path.join(here, v.slice(1))).length}B)`);
@@ -568,19 +619,14 @@ function incomingSides() {
   return reverted ? { theirs: commit(`${reverted}^`), base: reverted } : null;
 }
 
-// The inventory is a reviewed list of what Orc publishes, so this only replaces
-// the lines for the bundle files it has just written and names any new bundle.
-// Every other file is added by hand. During a merge, rebase, cherry-pick or
-// revert, --sync-public-files also takes both sides' other lines
-// (.orc-merge.json).
-function syncPublicFilesInventory(distFiles, { reconcileMerge }) {
+function syncPublicFilesInventory() {
   const inventoryPath = path.join(root, 'distribution', 'public-files.txt');
   if (!existsSync(inventoryPath)) return;
 
   const conflictMarker = /^(?:<{7}|\|{7}|={7}|>{7})(?: |$)/;
   const before = readFileSync(inventoryPath, 'utf8').split(/\r?\n/)
     .filter(line => line && !conflictMarker.test(line));
-  const sides = reconcileMerge ? incomingSides() : null;
+  const sides = incomingSides();
   const kept = new Set();
 
   if (sides) {
@@ -598,19 +644,8 @@ function syncPublicFilesInventory(distFiles, { reconcileMerge }) {
     }
   }
 
-  for (const name of distFiles) {
-    kept.add(`ui/dist/${name}`);
-  }
-  kept.add('ui/dist/manifest.json');
-
+  // Include cleanly added hashes, not just paths Git reported as conflicts.
+  if (sides) gitText(['rm', '-rqf', '--ignore-unmatch', '--', 'ui/dist']);
   const sorted = [...kept].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   writeFileSync(inventoryPath, `${sorted.join('\n')}\n`);
-
-  const bundleName = entry => entry.replace(/-[A-Z0-9]{8,}(?=\.(?:js|css)$)/, '');
-  const known = new Set(before.map(bundleName));
-  for (const entry of sorted) {
-    if (entry.startsWith('ui/dist/') && !known.has(bundleName(entry))) {
-      console.log(`New public file: ${entry} (added to distribution/public-files.txt)`);
-    }
-  }
 }

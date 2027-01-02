@@ -50,6 +50,10 @@ SECRET_PREFIX = "orc-cloudflare."
 REAL_CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".orc")
 LOST = "Orc restarted before Cloudflare answered, so that sign-in is lost. Try again."
 RECONNECT = "Connect Cloudflare again in Settings, Account & devices, Cloudflare."
+D1_DENIED = (
+    "Cloudflare signed in without D1 Write access. Disconnect Cloudflare in settings "
+    "or revoke Orc in Cloudflare Connected Applications, then try again."
+)
 
 
 class CloudflareError(Exception):
@@ -205,21 +209,32 @@ class Link:
     def _client(self, client_id):
         return {"client_id": client_id, "token_endpoint_auth_method": "none"}
 
-    def start(self, scopes=SCOPES):
+    def start(self, scopes=SCOPES, *, reauth=False, return_to=None):
         """The Cloudflare page that asks to let Orc in."""
         client_id = self.client_id()
         if not client_id:
             raise CloudflareError("Orc has no Cloudflare client ID yet.")
+        # Re-authorising an existing sign-in asks Cloudflare to show login and
+        # consent again instead of silently reusing the prior grant.
+        prompt = "login consent" if reauth else None
         url, pending = mcp_oauth.start(DISCOVERY, self._client(client_id), redirect_uri=REDIRECT_URI,
-                                       scope=" ".join(scopes), now=self.clock())
+                                       scope=" ".join(scopes), now=self.clock(), prompt=prompt)
         with self._lock:
             now = self.clock()
             self._pending = {key: value for key, value in self._pending.items()
                              if now - value["pending"]["createdAt"] < mcp_oauth.PENDING_TTL}
-            self._pending[pending["state"]] = {"pending": pending, "clientId": client_id}
+            self._pending[pending["state"]] = {
+                "pending": pending, "clientId": client_id, "reauth": bool(reauth), "returnTo": return_to,
+            }
         with self.change() as state:
             state.pop("notice", None)
         return url
+
+    def return_to(self, query):
+        """Where this pending sign-in started, or None."""
+        with self._lock:
+            login = self._pending.get((query.get("state") or [""])[0])
+            return login.get("returnTo") if login else None
 
     def without_renewal(self, query):
         """The page to ask again without the renewal scope, when that is the
@@ -231,7 +246,8 @@ class Link:
                     or RENEW_SCOPE not in login["pending"]["scope"].split()):
                 return None
             del self._pending[login["pending"]["state"]]
-        return self.start(tuple(s for s in login["pending"]["scope"].split() if s != RENEW_SCOPE))
+        return self.start(tuple(s for s in login["pending"]["scope"].split() if s != RENEW_SCOPE),
+                          reauth=login.get("reauth", False), return_to=login.get("returnTo"))
 
     def finish(self, query):
         """Settle the browser's answer: True once signed in, False when it
@@ -258,10 +274,14 @@ class Link:
             tokens = mcp_oauth.finish(DISCOVERY, self._client(login["clientId"]), login["pending"],
                                       code=(query.get("code") or [""])[0], state=state_id,
                                       iss=(query.get("iss") or [None])[0], opener=self.opener, now=self.clock())
+            requested = (login["pending"].get("scope") or "").split()
+            granted = str(tokens.get("scope") or "").split()
             with self.change() as state:
                 for key in ("account", "accounts", "sites", "checkedAt", "error", "notice"):
                     state.pop(key, None)
                 self._keep(state, tokens, login["clientId"], fresh=True)
+                if VAULT_SCOPE in requested and VAULT_SCOPE not in granted:
+                    state["notice"] = D1_DENIED
             return True
         except (mcp_oauth.OAuthError, CloudflareError) as exc:
             text = str(exc)

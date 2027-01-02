@@ -204,7 +204,9 @@ def main():
     commands.add_parser('adopt', help='enable new public themes and packages that took over core behaviour')
     setup = commands.add_parser('setup')
     setup.add_argument('--plugins', default='', help='comma-separated optional bundled ids; empty means required only')
-    setup.add_argument('--include-themes', action='store_true', help='include all public themes on first install')
+    # An installer downloaded earlier can run a newer Orc, and asks with the old name.
+    setup.add_argument('--include-defaults', '--include-themes', action='store_true',
+                       help='on first install, include all public themes and packages that are on by default')
     sync = commands.add_parser('sync', help='manage the local desktop’s shared plugin list')
     actions = sync.add_subparsers(dest='operation', required=True)
     for name in ('preview', 'status', 'pause', 'retry'):
@@ -283,7 +285,7 @@ def main():
             result = registry.adopt_upgrades()
         else:
             result = registry.setup([item for item in args.plugins.split(',') if item], revision,
-                                    include_themes=args.include_themes)
+                                    include_defaults=args.include_defaults)
         print(json.dumps(result, indent=2))
     except (PluginError, OSError) as error:
         parser.exit(1, 'orc-app-plugin: ' + str(error) + '\n')

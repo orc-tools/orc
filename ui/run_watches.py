@@ -21,6 +21,7 @@ import peer_link
 import run_lifecycle
 import run_notes
 import run_relationships
+import stat_cache
 
 PATH = "/api/run-notes"
 LINKED = PATH + "/linked"
@@ -29,7 +30,8 @@ REJECTED = "watch-rejected"
 CHECK_INTERVAL = 300
 STORE_ERRORS = (OSError, sqlite3.Error, run_notes.RunNotesError)
 READY = {"plan-ready": "The plan is ready.", "at-ship": "The build is ready at Ship.",
-         "review-ready": "The review is ready."}
+         "review-ready": "The review is ready.",
+         "merge-stopped": "The merge stopped before it landed. `orc-run show` says where it is now."}
 ENDED = {"shipped": "The plan’s builds have shipped.", "build-failed": "A build for this plan failed.",
          "answered": "The question was answered.", "reviewed": "The review finished.",
          "complete": "The run finished.", "merged": "The run merged.",
@@ -74,6 +76,52 @@ def address(peer, run):
     return f"@{peer_link.peer_id(peer)}:{run}" if peer else run
 
 
+def _linked_index(path):
+    """Chat can read both ends of a launch without opening the store per run."""
+    launches, watchers = {}, {}
+    try:
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            for watcher, subject, peer, side in db.execute("""
+                    SELECT DISTINCT watcher, subject, peer, side FROM watches
+                    WHERE side='sender' OR (side='receiver' AND opened!='')"""):
+                if side == "sender":
+                    watchers.setdefault(subject, set()).add((peer, watcher))
+                else:
+                    launches.setdefault(watcher, []).append(address(peer, subject))
+    except sqlite3.Error as exc:
+        raise OSError(str(exc)) from exc
+    return launches, watchers
+
+
+_LINKED_INDEX = stat_cache.FileCache(_linked_index, limit=4)
+
+
+def linked_index(root):
+    """Display only. Commands must still consult the owner's live evidence."""
+    return _LINKED_INDEX.get(Path(root).absolute() / DB, ({}, {}))
+
+
+def watched_from(root, subject, peer, watcher):
+    """Whether chat `watcher` on linked computer `peer` has ever watched this run."""
+    if not (Path(root) / DB).exists():
+        return False
+    with store(root) as db:
+        return bool(db.execute("SELECT 1 FROM watches WHERE side='sender' AND subject=? AND peer=? AND watcher=?",
+                               (subject, peer, watcher)).fetchone())
+
+
+def merge_retried(root, run):
+    """The user asked for another try at a merge, so if this one stops too, that is news again."""
+    if not (Path(root) / DB).exists():
+        return
+    try:
+        with store(root) as db:
+            db.execute("""INSERT OR IGNORE INTO retried SELECT subject FROM watches
+                WHERE subject=? AND side!='receiver' AND state='active' AND observed='merge-stopped'""", (run,))
+    except STORE_ERRORS as exc:
+        print(f"orc-ui: could not note a merge retry for its watches: {exc}", file=sys.stderr)
+
+
 def split_address(value):
     if isinstance(value, str) and value.startswith("@"):
         computer, _, value = value[1:].partition(":")
@@ -99,6 +147,7 @@ def store(root):
         db.execute("CREATE INDEX IF NOT EXISTS watches_due ON watches(state, due)")
         db.execute("""CREATE TABLE IF NOT EXISTS wakeups (
             watch TEXT PRIMARY KEY REFERENCES watches(id) ON DELETE CASCADE)""")
+        db.execute("CREATE TABLE IF NOT EXISTS retried (subject TEXT PRIMARY KEY)")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
             watch TEXT REFERENCES watches(id) ON DELETE CASCADE,
             seq INTEGER, stage TEXT, completion TEXT, PRIMARY KEY(watch, seq))""")
@@ -171,11 +220,11 @@ def listing(root, run, *, opened=False, warnings=None):
 
 
 class Service:
-    def __init__(self, root, link, meta, project_key, *, plan_builds=None, runs_dir=None):
+    def __init__(self, root, link, meta, project_key, *, plan_builds=None, merge=None, runs_dir=None):
         self.root, self.link, self.meta, self.project_key = root, link, meta, project_key
         self.runs_dir = Path(runs_dir) if runs_dir is not None else Path(root) / "runs"
         self.machine = cloud_worker.machine_id(root)
-        self.plan_builds = plan_builds
+        self.plan_builds, self.merge = plan_builds, merge
 
     def _completion(self, run, meta, stage):
         generation = run_lifecycle.watch_generation(self.runs_dir / run) if meta else ""
@@ -191,8 +240,15 @@ class Service:
     def _project(self, run, meta):
         return run_notes.local_project(run, meta, config_dir=self.root)
 
-    def _stage(self, meta):
+    def _stage(self, meta, observed=""):
         stage = milestone(meta)
+        # A run stays at Ship while it waits to merge, so that alone says nothing about how the merge goes.
+        if self.merge and (stage == "at-ship" or meta.get("status") in ("merging", "escalated")):
+            merge = self.merge(meta)
+            if merge == "merging":
+                # Orc's own retries pass through here. Only one the user asks for (`merge_retried`) is news again.
+                return "merge-stopped" if observed == "merge-stopped" else "building"
+            return merge or stage
         if (self.plan_builds and meta.get("route") == "planning-session"
                 and stage not in ("cancelled", "failed", "answered")):
             return self.plan_builds(meta) or stage
@@ -227,19 +283,25 @@ class Service:
                    (token, watcher, subject, peer, side, key, opened, state, previous, predecessor))
         return token
 
-    def watch(self, watcher, target, *, opened="", project=None, wake=False):
+    def follow(self, watcher, target, key):
+        """Keep hearing about a linked run whose merge this chat asked for. `key`
+        is the run's project, as its own computer names it."""
+        if not any(row["runId"] == target and row["watching"] for row in listing(self.root, watcher)):
+            self.watch(watcher, target, opened="build", key=key)
+
+    def watch(self, watcher, target, *, opened="", project=None, wake=False, key=""):
         computer, subject = split_address(target)
         owner = self.local_run(watcher)
         if owner.get("status") == "cancelled":
             raise ValueError("A cancelled run cannot watch another run.")
-        project = project or self._project(watcher, owner)
-        peer, key = "", ""
+        project = project or (not key and self._project(watcher, owner))
+        peer = ""
         if computer:
             found = self.link.find(computer)
             if not found or not self.link.enabled():
                 raise ValueError("That computer is not linked.")
             peer = found["fingerprint"]
-            key = self.project_key(project)
+            key = key or self.project_key(project)
             if not key:
                 raise ValueError("Linked runs need a shared project remote.")
         else:
@@ -509,7 +571,10 @@ class Service:
 
         for seq, stage, finished in events:
             if row["side"] == "sender":
-                self._post(row, "event", seq=seq, stage=stage, completion=finished)
+                hello = self.link.hello_of(row["peer"]) or {}
+                # An Orc from before this milestone would reject it and end the watch.
+                known = stage != "merge-stopped" or hello.get(peer_link.RUN_CONTROL_CAPABILITY)
+                self._post(row, "event", seq=seq, stage=stage if known else "building", completion=finished)
                 with store(self.root) as db:
                     self._record(db, row, seq, stage, finished)
             else:
@@ -536,6 +601,7 @@ class Service:
                     db.execute("INSERT INTO wakeups SELECT ? FROM wakeups WHERE watch=?", (token, prior["id"]))
             rows = db.execute("""SELECT * FROM watches WHERE state IN ('active','pending','stopping')
                 AND (due<=? OR state='active')""", (now,)).fetchall()
+            retried = {row["subject"] for row in db.execute("SELECT subject FROM retried")}
             for row in rows:
                 if row["state"] != "active" or row["side"] == "receiver":
                     continue
@@ -544,11 +610,15 @@ class Service:
                 except ValueError:
                     meta = None
                 try:
-                    stage = self._stage(meta) if meta is not None else "unavailable"
+                    observed = "" if row["subject"] in retried else row["observed"]
+                    stage = self._stage(meta, observed) if meta is not None else "unavailable"
                 except OSError:
                     continue
                 if stage or row["observed"]:
                     self._observe(db, row["id"], stage, self._completion(row["subject"], meta, stage))
+            # A retry is spent once its watches have seen the merge leave the stop.
+            db.execute("""DELETE FROM retried WHERE subject NOT IN (SELECT subject FROM watches
+                WHERE side!='receiver' AND state='active' AND observed='merge-stopped')""")
             pending = {}
             # Observe the new round immediately, but drain older completions first.
             events = db.execute("""SELECT watch, seq, events.stage, events.completion FROM events

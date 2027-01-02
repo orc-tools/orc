@@ -625,7 +625,7 @@ def manifest(root, *, _policy=_UNSET, _tree_key=None):
         raise PluginError('Invalid plugin id')
     if not all(isinstance(value.get(key), str) and value[key].strip() for key in ('name', 'description', 'version')):
         raise PluginError('Plugin requires name, description and version')
-    for key in ('required', 'adoptOnUpgrade', 'onByDefault', 'pairedSwitch', 'wideView', 'retiredStartChoice'):
+    for key in ('required', 'adoptOnUpgrade', 'onByDefault', 'pairedSwitch', 'wideView', 'vault', 'retiredStartChoice'):
         if key in value and not isinstance(value[key], bool):
             raise PluginError(key + ' must be a boolean')
     if 'keywords' in value and not (isinstance(value['keywords'], list) and all(
@@ -2600,7 +2600,7 @@ class Registry:
                            if need in catalog and need not in choices)
         return choices
 
-    def setup(self, choices, expected_revision=None, *, include_themes=False, explicit=True):
+    def setup(self, choices, expected_revision=None, *, include_themes=False, include_defaults=False, explicit=True):
         catalog = self.catalog()
         if not isinstance(choices, list) or any(not isinstance(item, str) or item not in catalog for item in choices):
             raise PluginError('Setup accepts bundled plugin ids only')
@@ -2610,11 +2610,14 @@ class Registry:
             if not self.platform_supported(catalog[item][1]):
                 raise PluginError(_unsupported_platform_error(catalog[item][1]))
         requested = set(choices) if explicit else set()
+        if include_defaults:
+            choices = [*choices, *(identifier for identifier, (_, data) in catalog.items()
+                                   if data.get('onByDefault') and self.platform_supported(data) and identifier not in choices)]
         adoptable = sorted(identifier for identifier, (_, data) in catalog.items()
                            if (data.get('adoptOnUpgrade') or 'adoptOnUpgradeIf' in data)
                            and self.platform_supported(data))
         with self._lock(expected_revision) as before:
-            if include_themes and not before.get('setupComplete'):
+            if (include_themes or include_defaults) and not before.get('setupComplete'):
                 choices = [*choices, *sorted(self._on_when_new(catalog) - set(choices))]
             choices = self._bundled_requirements(choices, catalog)
             if before.get('setupComplete'):
@@ -2651,9 +2654,7 @@ class Registry:
 
     def setup_defaults(self, expected_revision=None):
         """Enable what is on when new alongside required and default packages."""
-        choices = [identifier for identifier, (_, data) in self.catalog().items()
-                   if data.get('onByDefault') and self.platform_supported(data)]
-        return self.setup(choices, expected_revision, include_themes=True, explicit=False)
+        return self.setup([], expected_revision, include_defaults=True, explicit=False)
 
     @staticmethod
     def _initial_projects(record):

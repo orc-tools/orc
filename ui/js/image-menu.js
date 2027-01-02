@@ -4,7 +4,7 @@ import { onOrcDocument } from './orc-documents.js';
 // the default browser, revealing its local file in Finder or Explorer, copying
 // the image or its URL, and saving a copy.
 
-import { $, announce, esc, toast } from './core.js';
+import { $, announce, copyWithToast, esc, toast } from './core.js';
 import { downloadBlob } from './media-export.js';
 import { bindContextMenu, hideContextMenu, placeContextMenu } from './context-menu.js';
 import { fileManagerName, localImageAction, revealInFileManagerLabel } from './finder.js';
@@ -242,15 +242,7 @@ function startCopyAddress(url, filename) {
     toast('Copied image address', { tone: 'success', description: filename });
     return;
   }
-  const copied = navigator.clipboard?.writeText?.(url.href);
-  if (!copied) {
-    toast('Copy failed', { tone: 'error' });
-    return;
-  }
-  copied.then(
-    () => toast('Copied image address', { tone: 'success', description: filename }),
-    () => toast('Copy failed', { tone: 'error' }),
-  );
+  copyWithToast(url.href, 'Copied image address', filename);
 }
 
 async function fetchImage(href) {

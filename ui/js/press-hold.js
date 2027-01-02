@@ -35,3 +35,10 @@ export function pressHold({ released, after }) {
   };
   return hold;
 }
+
+// WebKit reads buttons live, so the last queued drag can already show zero.
+// Only mousemove's which tells that drag (1) from a hover (0). On pointermove
+// both are zero.
+export function lostRelease(event) {
+  return !event.buttons && !event.which;
+}

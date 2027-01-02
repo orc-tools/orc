@@ -34,9 +34,9 @@ container's environment or the plugin that offered it) and reads it from
 there each time it connects. A project's `.env` password is read only when
 you test or open that database, never during a scan.
 
-Orc speaks Postgres itself (`pg_wire.py`, standard library only): nothing
-needs installing, not even `psql`. It supports trust, password, MD5 and
-SCRAM-SHA-256 sign-in, and SSL off, preferred, required or verified.
+Orc bundles pg8000. Nothing needs installing, not even `psql`. It supports
+trust, password, MD5 and SCRAM-SHA-256 sign-in, including channel binding
+over TLS when the server offers it. SSL can be off, preferred, required or verified.
 
 ## Offering databases from another plugin
 
@@ -71,5 +71,6 @@ or malformed answer is left out, and the rest still list.
 - `discovery.py`: what quick start finds.
 - `store.py`: saved connections, Keychain passwords and recent queries.
 - `sessions.py`: open connections, browsing, SQL and the Production guard.
-- `pg_wire.py`: the Postgres protocol.
+- `pg_wire.py`: connection strings, results and errors.
+- `driver.py`: pg8000 connections, bounded text results and cancellation.
 - `frontend.js`, `view.js`, `shared.js`, `postgres.css`: the screen.

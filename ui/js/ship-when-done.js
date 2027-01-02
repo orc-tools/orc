@@ -2,7 +2,7 @@
 // button in each run's Chat. On, a run takes its project's Ship action the
 // moment it reaches its Ship stop; the server's watch loop does that, so the
 // page can close.
-import { announce, dateStamp } from './core.js';
+import { announce, dateStamp, showToast } from './core.js';
 import { cachedConfigData, normPath } from './config-data.js';
 import { SHIP_PATHS, extendChatComposer } from './chat.js';
 import { iconButtonTooltip } from './control-tooltip.js';
@@ -525,18 +525,18 @@ export async function chooseProjectShips(project, on, { opener = null, current =
     // A project this server does not hold has nothing to ask. Any other
     // failure could hide that it has nowhere to go yet.
     if (!preview && projectPreviewErrors.get(key) !== 'HTTP 404') {
-      announce('Orc could not check where this project ships. Try again.');
+      showToast('Orc could not check where this project ships. Try again.');
       return false;
     }
     if (preview?.blocker) {
-      announce(shipMenuLine(preview));
+      showToast(shipMenuLine(preview));
       return false;
     }
     if (destinationNeeded(preview?.destination)) {
       try {
         if (!await chooseDestination({ repo: project }, { opener })) return false;
       } catch (error) {
-        announce(error.message);
+        showToast(error.message);
         return false;
       }
       if (!current()) return false;
@@ -550,7 +550,7 @@ export async function chooseProjectShips(project, on, { opener = null, current =
   saving.then(saved => {
     if (saved || savedShipWhenDoneForProject(project) !== on) return;
     lastComposerSaveFailed = key;
-    announce('Orc could not save Ship when done.');
+    showToast('Orc could not save Ship when done. Try again.');
     shipChoiceShown(project);
   });
   return true;
@@ -711,7 +711,7 @@ export function startShipWhenDone() {
     try {
       if (await chooseDestination({ run: context.runId }, { change: true, stopped: view?.error || '' }) && latest?.runId === context.runId) load(latest);
     } catch (error) {
-      announce(error.message);
+      showToast(error.message);
     }
   };
 

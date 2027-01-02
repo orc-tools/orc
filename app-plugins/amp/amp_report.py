@@ -38,10 +38,12 @@ def _count(value):
 
 
 def read(text):
-    """The last report in one reply, or None when it has none."""
+    """The only report in one reply, or None when it has none."""
     found = _BLOCK.findall(text)
     if not found:
         return None
+    if len(found) != 1:
+        raise ReportError("Conflicting Amp reports. Ask Amp for one final report.")
     try:
         data = json.loads(found[-1])
     except ValueError:
@@ -49,7 +51,8 @@ def read(text):
     if not isinstance(data, dict):
         raise ReportError("Orc could not read Amp's report. Ask Amp to finish again.")
     branch, head, commands = (data.get(key) for key in ("branch", "head", "commands"))
-    if merge_target.clean_branch(branch) != branch or not isinstance(head, str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head):
+    if (not isinstance(branch, str) or not branch or merge_target.clean_branch(branch) != branch
+            or not isinstance(head, str) or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head)):
         raise ReportError("Amp's report names no branch and commit. Ask Amp to commit its work and finish again.")
     if not isinstance(commands, list) or not commands or not all(
             isinstance(item, dict) and isinstance(item.get("command"), str) and item["command"].strip()

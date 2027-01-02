@@ -303,7 +303,11 @@ def _ask(folder, agent, account, model, effort, prompt, *, ship=None, wait_effor
                 raise SlowPage("Blind review ran out of time after %d minutes." % (seconds // 60))
         finally:
             if not finished.is_set():
-                headless_session.interrupt(str(folder), wait=2)
+                # The next page starts in this folder, so a stop that failed is tried again.
+                for _ in range(5):
+                    if headless_session.interrupt(str(folder), wait=2) != "failed":
+                        break
+                    time.sleep(1)
     outcome = headless_session.turn_state(str(folder))
     if (not outcome or outcome.get("turn") != state["turn"]
             or outcome["outcome"] != "completed" or outcome["exitCode"] != 0):

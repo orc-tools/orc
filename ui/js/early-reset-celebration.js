@@ -16,6 +16,10 @@ export const BASELINES_STORAGE_KEY = 'orc-usage-reset-baselines';
 export const PENDING_STORAGE_KEY = 'orc-early-reset-pending';
 export const SEEN_STORAGE_KEY = 'orc-early-reset-seen';
 const MAX_SEEN_IDS = 20;
+const MAX_CLAIM_IDS = 32;
+// Allow one missed minute between live polls. After sleep, the windows
+// may have refilled separately, so acknowledge only the one we show.
+const REFILL_INTERVAL_MS = 2 * 60 * 1000;
 
 const DURATION_S = 4.5;
 const PEAK_FREEZE_S = 1.6;
@@ -115,6 +119,8 @@ function cloneBaselines(prev) {
       }
     }
     out[key] = {
+      checkedAt: entry.checkedAt,
+      login: entry.login,
       email: typeof entry.email === 'string' ? entry.email : '',
       windows,
     };
@@ -123,8 +129,8 @@ function cloneBaselines(prev) {
 }
 
 /**
- * Pure detection helper: compares live provider snapshots against saved baselines
- * and returns `{ nextBaselines, celebration }` with at most one winning celebration.
+ * Compare live snapshots against the same account and window for both
+ * reactions. A bonus reset takes precedence over an empty battery.
  */
 export function detectEarlyReset(
   prevBaselines,
@@ -134,11 +140,12 @@ export function detectEarlyReset(
 ) {
   const nextBaselines = cloneBaselines(prevBaselines);
   const candidates = [];
+  const exhausted = [];
   const excluded = excludedKeys instanceof Set
     ? excludedKeys
     : new Set(Array.isArray(excludedKeys) ? excludedKeys : []);
 
-  if (!Array.isArray(providers)) return { nextBaselines, celebration: null };
+  if (!Array.isArray(providers)) return { nextBaselines, celebration: null, exhausted };
 
   for (const provider of providers) {
     if (!provider || typeof provider !== 'object') continue;
@@ -149,12 +156,18 @@ export function detectEarlyReset(
     const key = accountKeyOf(provider);
     const email = normalizeEmail(provider.email);
     const signIn = signInOf?.(provider);
-    const identity = signIn?.login || signIn?.account || email;
+    const login = signIn?.login || signIn?.account;
+    const identity = login || email;
     const prior = nextBaselines[key];
     const priorEmail = normalizeEmail(prior?.email);
-    const switchedAccount = Boolean(email && priorEmail && email !== priorEmail);
+    const switchedAccount = (login && prior?.login && login !== prior.login)
+      || (email && priorEmail && email !== priorEmail);
     const priorWindows = !switchedAccount && prior?.windows ? prior.windows : {};
     const nextWindows = {};
+    const reported = parseMs(provider.checkedAt);
+    const checkedAt = Number.isFinite(reported) ? reported : nowMs;
+    const elapsed = checkedAt - prior?.checkedAt;
+    const together = elapsed >= 0 && elapsed <= REFILL_INTERVAL_MS ? new Set() : null;
     const accountName = typeof nameOf === 'function' ? nameOf(provider) : defaultAccountName(provider);
 
     for (const win of provider.windows) {
@@ -171,6 +184,10 @@ export function detectEarlyReset(
       const prevWin = priorWindows[win.label];
       if (!prevWin || !Number.isFinite(prevWin.remainingPercent)) continue;
 
+      if (nextRemaining === 0 && prevWin.remainingPercent > 0 && !(parseMs(nextResetsAt) <= nowMs)) {
+        exhausted.push({ provider, win });
+      }
+
       const prevResetMs = parseMs(prevWin.resetsAt);
       if (!Number.isFinite(prevResetMs)) continue;
 
@@ -184,10 +201,18 @@ export function detectEarlyReset(
       const jumpedSharply = nextRemaining >= 80 && (nextRemaining - prevRemaining) >= 20;
       if (!jumpedToFull && !jumpedSharply) continue;
 
+      const refill = together || new Set();
+      const eventId = at => JSON.stringify([provider.provider, identity, win.label, at]);
+      const id = identity ? eventId(prevResetMs) : `${key}|${win.label}|${prevWin.resetsAt}`;
+      if (identity) {
+        // Keep the exact ID for older claims and overlap adjacent provider seconds.
+        const second = Math.floor(prevResetMs / 1000) * 1000;
+        refill.add(id);
+        refill.add(eventId(second));
+        refill.add(eventId(second + 1000));
+      }
       candidates.push({
-        id: identity
-          ? JSON.stringify([provider.provider, identity, win.label, prevResetMs])
-          : `${key}|${win.label}|${prevWin.resetsAt}`,
+        id, refill,
         shared: Boolean(identity),
         accountKey: key,
         accountName,
@@ -202,12 +227,14 @@ export function detectEarlyReset(
     }
 
     nextBaselines[key] = {
+      checkedAt,
+      login,
       email: email || (switchedAccount ? '' : priorEmail),
       windows: nextWindows,
     };
   }
 
-  if (!candidates.length) return { nextBaselines, celebration: null };
+  if (!candidates.length) return { nextBaselines, celebration: null, exhausted };
 
   candidates.sort((a, b) => {
     const aWeekly = isWeeklyLabel(a.windowLabel) ? 1 : 0;
@@ -216,7 +243,13 @@ export function detectEarlyReset(
     return b.earlyByMs - a.earlyByMs;
   });
 
-  return { nextBaselines, celebration: candidates[0] };
+  // Two computers can highlight different windows from the same refill.
+  const { refill, ...celebration } = candidates[0];
+  if (celebration.shared) {
+    refill.delete(celebration.id);
+    celebration.related = [...refill].slice(0, MAX_CLAIM_IDS - 1);
+  }
+  return { nextBaselines, celebration, exhausted: [] };
 }
 
 export function formatEarlyDuration(earlyByMs) {
@@ -326,7 +359,7 @@ async function claimPending(pending) {
     const current = claim;
     const response = await fetch('/api/provider-usage/celebration', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event: pending.id, attempt: claim.attempt }),
+      body: JSON.stringify({ event: pending.id, related: pending.related, attempt: claim.attempt }),
       signal: controller.signal,
     });
     if (!response.ok) return;
@@ -399,12 +432,12 @@ function isEditableTarget(target) {
   return Boolean(target.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], orc-input, orc-textarea, orc-combobox'));
 }
 
-export function observeUsageForEarlyReset(
+export function observeUsageWindows(
   providers,
   { excludedKeys = new Set(), providerName, signInOf, nowMs = Date.now() } = {},
 ) {
   const prevBaselines = safeReadJson(BASELINES_STORAGE_KEY, {});
-  const { nextBaselines, celebration } = detectEarlyReset(prevBaselines, providers, nowMs, {
+  const { nextBaselines, celebration, exhausted } = detectEarlyReset(prevBaselines, providers, nowMs, {
     excludedKeys,
     nameOf: providerName,
     signInOf,
@@ -420,7 +453,7 @@ export function observeUsageForEarlyReset(
     }
   }
   tryPlayPendingEarlyReset(nowMs);
-  return celebration;
+  return exhausted;
 }
 
 export function startEarlyResetWatcher() {

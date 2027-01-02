@@ -15,6 +15,8 @@ import provider_usage
 # "<account>|<label>" keys. They live with the host so every device that
 # opens it shows the same bar.
 USAGE_EXCLUDED_WINDOWS_MAX = 100
+MAX_CLAIM_IDS = 32
+CELEBRATION_LIFETIME = 7 * 24 * 60 * 60
 
 
 def plan_renewal_days(config):
@@ -139,7 +141,7 @@ class Service:
         self.name_usage([row])
         return row.get("name", "")
 
-    def _record_celebration(self, digest, attempt):
+    def _record_celebration(self, digest, attempt, related=()):
         owner = hashlib.sha256(attempt.encode()).hexdigest()
         with self.config_guard():
             config, _, error = self.read_config()
@@ -147,33 +149,58 @@ class Service:
                 raise OSError("config.json could not be read")
             ui = config.get("ui") if isinstance(config.get("ui"), dict) else {}
             claims = ui.get("resetCelebrations")
-            claims = dict(claims) if isinstance(claims, dict) else {}
-            if digest in claims:
-                return claims[digest] == owner
-            claims[digest] = owner
-            ui = {**ui, "resetCelebrations": dict(list(claims.items())[-100:])}
-            _, error = self.write_config({**config, "ui": ui})
-            if error:
-                raise OSError(error)
-            return True
+            # Expire a whole attempt together, after the viewer's pending
+            # lifetime. Give pre-upgrade claims a full week on first write.
+            now = time.time()
+            saved = ui.get("resetCelebrationTimes")
+            saved = saved if isinstance(saved, dict) else {}
+            times = {}
+            active = {}
+            for key, value in (claims.items() if isinstance(claims, dict) else ()):
+                if not isinstance(value, str):
+                    continue
+                at = saved.get(value, now)
+                if isinstance(at, (int, float)) and now - at <= CELEBRATION_LIFETIME:
+                    times[value] = at
+                    active[key] = value
 
-    def _claim_celebration(self, digest, attempt):
+            # A partial report may arrive first. Extend that winner to the
+            # other windows under the same lock, even when denying playback.
+            keys = (digest, *related)
+            winner = next((active[key] for key in keys if key in active), owner)
+            if any(key not in active for key in keys):
+                for key in keys:
+                    active.setdefault(key, winner)
+                times[winner] = now
+                ui = {**ui, "resetCelebrations": active, "resetCelebrationTimes": times}
+                _, error = self.write_config({**config, "ui": ui})
+                if error:
+                    raise OSError(error)
+            return winner == owner
+
+    def _claim_celebration(self, digest, attempt, related=()):
         link = self.link
         peers = link.peers() if link and not link.turned_off() else []
         if not peers:
-            return self._record_celebration(digest, attempt)
+            return self._record_celebration(digest, attempt, related)
         # Choose from the whole group, including sleeping computers. Changing the
         # owner on disconnect lets both sides win while they cannot see each other.
         here = link.own_fingerprint()
         owner = min([here, *(peer["fingerprint"] for peer in peers)])
         if owner == here:
-            return self._record_celebration(digest, attempt)
+            return self._record_celebration(digest, attempt, related)
         if not link.is_online(owner):
             raise OSError("Waiting for the linked computer")
         try:
-            status, result = link.orc_request(
-                "POST", "/api/provider-usage/celebration", {"digest": digest, "attempt": attempt},
-                timeout=3, fingerprint=owner)
+            def request(body):
+                return link.orc_request("POST", "/api/provider-usage/celebration", body,
+                                        timeout=3, fingerprint=owner)
+
+            body = {"digest": digest, "attempt": attempt}
+            status, result = request({**body, "related": related} if related else body)
+            if related and status == 400:
+                # Older owners only understand the highlighted window.
+                status, result = request(body)
         except peer_link.LinkError as error:
             raise OSError("Waiting for the linked computer") from error
         if status != 200 or not isinstance(result, dict) or not isinstance(result.get("play"), bool):
@@ -183,17 +210,24 @@ class Service:
     def post_celebration(self, handler):
         if self.preview():
             return handler.send_body(b'{"play": true}', "application/json")
-        data = handler.read_json_object(2048) or {}
+        data = handler.read_json_object(32768) or {}
         attempt = data.get("attempt")
         if not isinstance(attempt, str) or not re.fullmatch("[0-9a-f]{32}", attempt):
             return handler.json_error(400, "Invalid celebration attempt.")
+        related = data.pop("related", [])
+        if not isinstance(related, list) or len(related) >= MAX_CLAIM_IDS:
+            return handler.json_error(400, "Invalid celebration.")
         try:
-            if set(data) == {"event", "attempt"} and isinstance(data["event"], str) and data["event"]:
-                digest = hashlib.sha256(data["event"].encode()).hexdigest()
-                play = self._claim_celebration(digest, attempt)
-            elif (set(data) == {"digest", "attempt"} and isinstance(data["digest"], str)
-                  and re.fullmatch("[0-9a-f]{64}", data["digest"])):
-                play = self._record_celebration(data["digest"], attempt)
+            if set(data) == {"event", "attempt"}:
+                events = [data["event"], *related]
+                if not all(isinstance(event, str) and event for event in events):
+                    return handler.json_error(400, "Invalid celebration.")
+                digest, *others = [hashlib.sha256(event.encode()).hexdigest() for event in events]
+                play = self._claim_celebration(digest, attempt, others)
+            elif (set(data) == {"digest", "attempt"} and all(
+                    isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key)
+                    for key in [data["digest"], *related])):
+                play = self._record_celebration(data["digest"], attempt, related)
             else:
                 return handler.json_error(400, "Invalid celebration.")
         except OSError:

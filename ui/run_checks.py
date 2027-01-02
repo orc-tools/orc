@@ -785,7 +785,7 @@ def _runner_alive(item):
     return True
 
 
-def _gap(item, check, head):
+def _gap(item, check, head, *, fresh=False):
     """(state, why) for a project check still open before a push of `head`,
     or None. The state is due, running or fail."""
     if item is None:
@@ -797,7 +797,7 @@ def _gap(item, check, head):
     ran_at = item.get("head") if item.get("participantId") == check["participantId"] else None
     if not ran_at:
         return "due", "has no result at a commit: %s" % (item.get("detail") or "run it again")
-    if check["when"] == EVERY_PUSH and ran_at != head:
+    if (fresh or check["when"] == EVERY_PUSH) and ran_at != head:
         return "due", "ran at %s, not %s" % (ran_at[:7], (head or "the current commit")[:7])
     if item["status"] == "fail" and not may_stand(item):
         return "fail", "failed: %s" % (item.get("detail") or "see its log")
@@ -811,12 +811,14 @@ def project_gaps(run_dir, whens, heads=None, checks=None):
     participant to the commit being pushed, else its checkout's HEAD. Each is
     the check with ``head``, ``gap`` (due, running or fail) and ``why``."""
     items = {item["id"]: item for item in _items(run_dir)}
+    meta = read_object(run_dir)
+    fresh = bool(meta.get("ampThread") and meta.get("openedByRun"))
     gaps = []
     for check in project_checks(run_dir) if checks is None else checks:
         if check["when"] not in whens:
             continue
         head = (heads or {}).get(check["participantId"]) or _checkout_head(check["checkout"])
-        gap = _gap(items.get(check["id"]), check, head)
+        gap = _gap(items.get(check["id"]), check, head, fresh=fresh)
         if gap:
             gaps.append({**check, "head": head, "gap": gap[0], "why": gap[1]})
     return gaps
@@ -852,6 +854,36 @@ def gap_message(gaps, run_dir):
                " For a failure, fix it and add `--again` once to repeat it, mark one that fails on the base commit "
                "too with `orc-check fail <id> --on-main`, or say why it may stand with "
                "`orc-check fail <id> --accept \"<why>\"`." if failed else ""))
+
+
+def require_amp_integration(run_dir, meta, head, target):
+    """Require the combined tree to be the very head reviewed at Ship."""
+    if not (meta.get("ampThread") and meta.get("openedByRun")):
+        return
+    import merge_target
+
+    amp = meta["ampThread"]
+    if amp.get("blocked"):
+        raise CheckError(amp["blocked"])
+    if amp.get("pending") or "sentTurn" in amp:
+        raise CheckError("Wait for Orc to verify the requested Amp update.")
+    tree = meta["repoPath"]
+    if not amp.get("head") or not merge_target._ancestor(tree, amp["head"], head):
+        raise CheckError("The run lacks the last verified Amp commit. Restore it and repeat local checks.")
+    if (not target or target != meta.get("buildBaseCommit")
+            or not merge_target._ancestor(tree, target, head)):
+        raise CheckError("Target moved. Sync the returned run with orc-sync-main and repeat its local checks at Ship.")
+    items = checks(run_dir)
+    tests = next((row for row in items if row["id"] == "tests"), {})
+    if (tests.get("status") != "pass" or tests.get("head") != head or tests.get("exitCode") != 0
+            or not tests.get("command") or not tests.get("participantId")
+            or any(row["status"] == "running" or row["status"] == "fail" and not may_stand(row)
+                   for row in items)):
+        raise CheckError("Run the combined project tests with orc-check run tests at the current commit.")
+    heads = {tests["participantId"]: head}
+    gaps = project_gaps(run_dir, push_whens(meta), heads)
+    if gaps:
+        raise CheckError(gap_message(gaps, run_dir))
 
 
 def proven_commands(run_dir, heads):

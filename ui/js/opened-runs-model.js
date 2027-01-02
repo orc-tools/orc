@@ -7,12 +7,17 @@ import { isLocalReviewRun, isMerged, isOrchestrationWorker, isShipReady, present
 // orc-start-run stands on its own in the sidebar and names its opener instead.
 // Swarm workers have their banner, a run's own review lives in its Chat, and
 // eval candidates have their page.
-export function openedRunsOf(id, list) {
+export function openedRunsOf(id, list, linked = []) {
   if (list.find(run => run.id === id)?.meta?.route === 'evals') return [];
-  return list.filter(({ id: own, meta, thread }) => meta && !thread && own !== id
-    && (meta.parentRunId === id || meta.openedByRun === id)
+  const local = list.filter(({ meta }) => meta && (meta.parentRunId === id || meta.openedByRun === id));
+  const runs = local.concat(linked).filter(({ id: own, meta, thread }) => !thread && own !== id
     && !isOrchestrationWorker(meta) && !(isLocalReviewRun(meta) && meta.parentRunId === id)
     && !['cancelled', 'superseded'].includes(meta.status));
+  const held = new Set(local.map(run => run.meta.ampThread?.id));
+  const threads = list.find(run => run.id === id)?.meta?.openedAmp || [];
+  return runs.concat(threads.filter(item => !held.has(item.threadId)).map(item => ({
+    id: 'amp:' + item.threadId, amp: item, meta: { title: item.title, mainRepoPath: item.project, ampSentAt: item.sentAt },
+  })));
 }
 
 // The runs `meta` is held for. `all` says it needs every one of them, and
@@ -32,9 +37,24 @@ const RANK = { ready: 1, ask: 2, working: 3 };
 // other ready ones, what asks something, what is working, and what waits.
 export function orderOpenedRuns(opened, { settled = () => false, now = Date.now() } = {}) {
   const finished = [], rows = [];
-  for (const run of [...opened].sort((a, b) => runCreated(a) - runCreated(b) || a.id.localeCompare(b.id))) {
+  const sent = run => run.meta.ampSentAt ?? runCreated(run);
+  for (const run of [...opened].sort((a, b) => sent(a) - sent(b) || a.id.localeCompare(b.id))) {
+    if (run.amp) {
+      const { stage, refreshDelayed, outcome, pending } = run.amp;
+      if (['merged', 'closed', 'archived'].includes(outcome)) { finished.push(run); continue; }
+      if (pending) {
+        const state = { key: 'paused', label: stage, detail: 'Orc will check again.' };
+        rows.push({ id: run.id, run, state, kind: 'waiting' });
+        continue;
+      }
+      const working = refreshDelayed || stage === 'Amp is working';
+      const label = refreshDelayed ? 'Refresh delayed' : working ? stage : 'Needs you';
+      const state = { key: working ? 'running' : 'blocked', label, detail: stage };
+      rows.push({ id: run.id, run, state, kind: working ? 'working' : 'ask' });
+      continue;
+    }
     const { state, unfinished } = presentRun(run, { now });
-    if (!unfinished || settled(run.id)) { finished.push(run); continue; }
+    if (!unfinished || (run.owner ? run.settled : settled(run.id))) { finished.push(run); continue; }
     const wait = state.key === 'paused' ? waitOf(run.meta) : null;
     const kind = isShipReady(run.meta) && state.key === 'ready' ? 'ready'
       : ['blocked', 'ready', 'idle'].includes(state.key) ? 'ask' : state.key === 'paused' ? 'waiting' : 'working';

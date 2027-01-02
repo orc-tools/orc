@@ -99,11 +99,23 @@
    as a faint line. The strip scrolls sideways when the tabs outgrow it, so those 2px sit in its padding.
    Its end padding holds the open last tab's foot and the panel's rounded corner, so the foot lands on the straight edge;
    each tab's scroll margin does the same for a tab scrolled into view. */
-.prs-lists { --prs-edge: var(--border); --prs-foot: 14px; --prs-corner: 18px; margin-top: 28px; min-width: 0; }
+.prs-lists { --prs-edge: var(--border); --prs-foot: 14px; --prs-corner: 18px; --prs-past: 54px; margin-top: 28px; min-width: 0; }
 .prs-lists[data-loud="true"] { --prs-edge: color-mix(in srgb, var(--red) 45%, var(--border)); }
-.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -2px; padding: 0 calc(var(--prs-foot) + var(--prs-corner)) 2px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; }
+.prs-tabs { display: flex; align-items: flex-end; gap: 6px; margin-bottom: -2px; padding: 0 calc(var(--prs-foot) + var(--prs-corner)) 2px 0; overflow-x: auto; scrollbar-width: none; position: relative; z-index: 1; mask-image: var(--prs-fade, none); }
 .prs-tabs::-webkit-scrollbar { display: none; }
-.prs-tab { flex: none; display: flex; align-items: center; gap: 9px; margin: 0 0 -1px; padding: 7px 14px 7px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: none; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--muted-strong); white-space: nowrap; position: relative; scroll-margin-inline: calc(var(--prs-foot) + var(--prs-corner)); cursor: var(--orc-cursor-pointer, pointer); }
+/* Over each end of the strip that has more tabs past it stands an arrow, and the tabs fade out before it.
+   --prs-past is the room the two take. Nothing on the strip moves when an arrow comes or goes. */
+.prs-tab-strip { position: relative; }
+.prs-tab-strip:has(> .prs-tab-arrow:first-child:not([hidden])) { --prs-left: var(--prs-past); }
+.prs-tab-strip:has(> .prs-tab-arrow:last-child:not([hidden])) { --prs-right: var(--prs-past); }
+.prs-tab-strip:has(> .prs-tab-arrow:not([hidden])) { --prs-fade: linear-gradient(to right, transparent calc(var(--prs-left, 0px) * .65), #000 var(--prs-left, 0px), #000 calc(100% - var(--prs-right, 0px)), transparent calc(100% - var(--prs-right, 0px) * .65)); }
+.prs-tab-arrow { position: absolute; z-index: 2; inset-block: 0 2px; left: 0; display: grid; place-items: center; width: 32px; height: 32px; margin-block: auto; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--chip); color: var(--heading); cursor: var(--orc-cursor-pointer, pointer); }
+.prs-tab-arrow:last-child { left: auto; right: 0; }
+.prs-tab-arrow[hidden] { display: none; }
+.prs-tab-arrow:hover { border-color: var(--accent); }
+.prs-tab-arrow .prs-icon { width: 16px; height: 16px; }
+@media (pointer: coarse) { .prs-tab-arrow { width: 44px; height: 44px; } .prs-lists { --prs-past: 68px; } }
+.prs-tab { flex: none; display: flex; align-items: center; gap: 9px; margin: 0 0 -1px; padding: 7px 14px 7px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: none; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--muted-strong); white-space: nowrap; position: relative; scroll-margin-inline: calc(var(--prs-foot) + var(--prs-past)); cursor: var(--orc-cursor-pointer, pointer); }
 .prs-tab:hover { color: var(--heading); }
 .prs-tab[aria-selected="true"] { margin-bottom: -2px; padding-bottom: 8px; border-color: var(--prs-edge); background: var(--panel); color: var(--heading); cursor: default; }
 /* The tab's feet curve out into the top edge. The ring of each gradient is that edge, drawn round the corner.
@@ -496,8 +508,10 @@ label.prs-linked-title { cursor: var(--orc-cursor-pointer, pointer); }
   .prs-clear-filters { min-height: 44px; }
   .prs-search input { width: 100%; }
   .prs-header h2, .prs-detail-head h2 { font-size: 20px; }
-  /* The tabs outgrow a phone, so they shrink and the strip fades at its end to show there are more.
+  /* The tabs outgrow a phone, so they shrink and the strip fades at its end to show there are more. A swipe needs no arrow.
      The fade stays inside the corner's share of the end padding, so the open last tab's foot is never faded. */
+  .prs-tab-arrow { display: none; }
+  .prs-lists { --prs-past: var(--prs-corner); }
   .prs-tabs { gap: 2px; mask-image: linear-gradient(to right, #000 calc(100% - var(--prs-corner)), transparent); }
   .prs-tab { font-size: 14px; gap: 7px; padding: 5px 10px 5px 8px; }
   /* The open tab's extra pixel below the edge, as on a wider screen, under the 44px touch height below. */
@@ -519,7 +533,7 @@ label.prs-linked-title { cursor: var(--orc-cursor-pointer, pointer); }
   a.prs-link-btn { display: inline-flex; align-items: center; }
 }
 /* Editable lists. A tab being renamed gives its place to a field the same size. */
-.prs-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+#pr-manager-view .prs-tab:focus-visible { outline-offset: -2px; }
 .prs-tab[data-renaming] { display: none; }
 .prs-tab[data-dragging] { z-index: 2; opacity: .85; cursor: grabbing; }
 /* A long press opens the tab's menu, not the system's text selection. */

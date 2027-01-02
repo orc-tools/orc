@@ -1,6 +1,5 @@
 """Re-export shared MCP config text editing helpers from ui/mcp_config_edit.py."""
 from mcp_config_edit import (  # noqa: F401
-    BARE_KEY,
     CLAUDE_KEYS,
     CODEX_KEYS,
     ENV_NAME,

@@ -245,6 +245,9 @@ def review_intent(run_dir, meta, authority, config_dir=None):
 
     root = Path(run_dir)
     project = meta.get('mainRepoPath')
+    from linked_pr import amp_manual
+    if amp_manual(meta):
+        return {'reason': 'Review the Amp return and choose how to deliver it at manual Ship.'}
     if meta.get('continuedFrom') or meta.get('continuation') or meta.get('continuationImport'):
         return {'reason': 'Linked continuations require manual Ship.'}
     if (not project or meta.get('runId') != root.name or meta.get('orchestrationWorker')

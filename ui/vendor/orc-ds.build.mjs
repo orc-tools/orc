@@ -85,6 +85,9 @@ const result = await build({
   plugins: [{
     name: 'orc-animated-controls',
     setup(builder) {
+      // The theme toggle also imports Orc's shared tooltip. Resolve its imports
+      // from this bundle against the source, never a previous build's output.
+      builder.onResolve({ filter: /\/orc-ds\.min\.js$/ }, () => ({ path: path.resolve('ui/vendor/orc-ds.entry.js') }));
       builder.onLoad({ filter: /orc-design-system\/.*\.js$/ }, async ({ path: file }) => ({
         contents: themedPointer(animatedStyles(nudgedLabels(await readFile(file, 'utf8')))),
         loader: 'js',

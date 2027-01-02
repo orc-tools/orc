@@ -58,6 +58,10 @@ export class ConnectSurface {
     this.repaint = repaint;
   }
 
+  pending(action) {
+    return this.#pending.has(action);
+  }
+
   button(action, label, { id = '', name = '', busy = '', primary = false, submit = false, locked = false } = {}) {
     const pending = this.#pending.get(id ? `${action}:${id}` : action);
     // Approve and Deny answer one request, so neither can follow the other.
@@ -72,8 +76,8 @@ export class ConnectSurface {
       ${hint ? `<p class="settings-hint" aria-hidden="true">${esc(hint)}</p>` : ''}${this.note(action)}</div>`;
   }
 
-  note(at) {
-    const { text = '', tone = '' } = this.#notes.get(at) || {};
+  note(at, error = '') {
+    const { text = '', tone = '' } = this.#notes.get(at) || { text: error || '', tone: error ? 'error' : '' };
     return `<p class="settings-note connect-note" data-note="${esc(at)}" data-tone="${tone}"${text ? '' : ' hidden'}>${noteText(text, tone)}</p>`;
   }
 

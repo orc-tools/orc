@@ -10,7 +10,7 @@ export const START_LABELS = { build: 'Build', autoMerge: 'Build & ship' };
 // reference.
 export const START_CHOICES = [
   { key: 'review', name: 'Review', line: 'Pasted a PR link, so Orc reviews it', pastedPr: true },
-  { key: 'build', name: 'Build', line: 'Plans first if you need to choose', prLine: 'Uses the link as a reference, no review' },
+  { key: 'build', name: 'Build', line: 'Shows you a plan first if needed', prLine: 'Uses the link as a reference, no review' },
   { key: 'ship', name: 'Build & ship', line: 'Skips the plan, then ships' },
 ];
 

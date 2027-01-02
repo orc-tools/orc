@@ -15,9 +15,12 @@ when it needs you. Point at one to slide its page up; press it and the page
 grows into the vault. Search, sort, and switch between folders and a list. One
 you marked done waits under **Done**.
 
-A plugin can keep a folder here too, with a picture of its own: Link Arcade
-shows a wall of your newest saves. Pressing it opens the plugin. A plugin makes
-one with `folder` ([Application plugins](../README.md)).
+[Link Arcade](../link-arcade/README.md) is here from the start, with a wall of
+your newest saves. It is a plugin with a screen of its own in place of a
+vault's tabs. **Remove from Vaults** in its menu switches it off and keeps what
+you saved. **New vault → Start from a template** brings it back.
+Another plugin can keep a folder here too, with `folder` and `"vault": true`
+([Application plugins](../README.md)).
 
 The pin on a folder gives it a button in the sidebar, with its own icon. Drag it
 into place there like any other. Pin a plugin that has no folder from
@@ -37,6 +40,22 @@ once. **Create vault** then builds the first page while you fly past what you
 gave it (its pictures, files, commits and runs) and lands on the page. You can
 leave; Orc tells you when it is ready. With reduced motion, or no graphics
 card, the sky stands still.
+
+**A vault about one of your projects looks like it.** Put the project's name in
+the vault's, such as "Seed Box ideas", and Orc adds its repo as you
+type. Take the repo off and Orc adds no other. The vault wears the project's
+icon, its folder takes the icon's colour, and its page is designed from what the
+repo holds: its design notes, colours, logo, fonts and pictures. It gets a first
+page even if you say nothing more. This needs one clear project: the only repo
+you link, or the one the name picks out of several. Where two would fit, Orc
+takes neither. To give a vault you already have the look of a project, link the
+repo in **Runs** and ask its chat.
+
+A page shows a project's pictures (up to 5 MB each) and fonts (up to 600 KB)
+straight from the repo while it is built. Orc then keeps a copy of each one it
+uses in `page/project/`, up to 24 files and 24 MB, so the page stays as it was
+when the repo changes. The copies go with Undo and sync like the page's other
+files.
 
 When you ask for something a page cannot do, such as reading a service every
 minute or a screen of its own, the vault's chat starts a run that builds a
@@ -146,7 +165,7 @@ Enter rather than a form.
 
 An automation's **Vault board** block keeps a page current without a build. The
 page reads what it last wrote as `live`, hears each change through
-`onLive(fn)`, and `compose(id)` opens a new conversation filled in for one item
+`onLive(fn)`, and `compose(id)` opens New run filled in for one item
 after a click of yours. A page can read this but never write it, and it is
 never told the prompt.
 
@@ -155,7 +174,7 @@ never told the prompt.
 Both open from the menu at the end of the vault's bar:
 
 - **Model.** Each vault builds with its own model and effort. A new vault uses
-  what the New vault dialog chose, Claude Opus 5.5 at medium effort unless
+  what the New vault dialog chose, Claude Opus 5.6 at medium effort unless
   changed there. With more than one Claude login on this
   Mac, you also pick which one the page builds under, since connections such
   as Notion belong to a login.
@@ -215,6 +234,11 @@ encrypted**. Anyone who can read that database can read the synced files.
 Computers already using a personal Cloudflare Worker continue using that
 Worker instead. Connect those computers to the same Worker.
 
+An older Orc sign-in can stay connected. If vaults still use it, let pending
+changes and deletions sync first. Turn off sync in each affected vault under
+**Settings → Other devices**, then set up Cloudflare. The local copies stay
+on this computer. Choose which vaults to sync to Cloudflare individually.
+
 - **What syncs.** The soul, `PAGE-BRIEF.md`, the notes and the page's files,
   each up to 1 MB. A larger page file stays on its Mac, and Settings names it.
 - **What stays on each Mac.** Boards, automations, the model, allowed tools, link
@@ -225,8 +249,11 @@ Worker instead. Connect those computers to the same Worker.
   where both changed the same lines both versions' lines are kept. A page
   takes the first Mac's version; the other Mac keeps its own under **Undo**.
 - **Deleting and stopping.** Deleting a synced vault deletes it on every Mac,
-  into each one's trash. Turning sync off on one Mac leaves every copy as it
-  is and stops that Mac taking changes.
+  into each one's trash. With Orc Connect, an edit on another Mac can
+  restore the vault and the edited file. Connect keeps removed files together
+  under `vaults/.trash/`, including local proposals and oversized files.
+  It leaves unreadable files alone. Turning sync off on one Mac leaves every
+  copy as it is and stops that Mac taking changes.
 - **A vault of the same name.** A vault that already syncs from another Mac
   is never mixed with one of the same id here. Settings offers **Join it**,
   which merges the two note by note.
@@ -370,7 +397,7 @@ is for. When you tell it something that belongs in one, it runs
 `orc-vault propose`, and the entry waits in the vault's Notes until you
 approve or dismiss it. An approved entry is added to the note, and a vault
 with a page starts a build that adds it to the page. Delegated workers and
-finished runs get no list. Calendar's **Generate flashcard** runs read a
+finished runs get no list. Calendar's **Make flashcard** runs read a
 vault that fits the meeting, such as your 1:1 vault for a 1:1.
 
 The plugin also links a `vaults` skill into Claude Code and Codex, so any
@@ -395,6 +422,7 @@ Agents never edit a vault's files or its page.
     PAGE-BRIEF.md             how you want the page built, kept by the page's model
     *.md, *.txt         the notes, 256 KB each, in up to 2 levels of folders
     page/index.html     the page
+    page/project/       the pictures and fonts it shows of its project
     automations.json    the automations as the page's model reads and edits them
     .proposals/         entries waiting for you, and the last 20 you decided
     .trash/             notes you deleted and pages Undo replaced

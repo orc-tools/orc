@@ -136,7 +136,7 @@ class InstructionSync:
             if not isinstance(remote, dict) or type(remote.get("revision")) is not int or "body" not in remote:
                 raise ValueError(STALE)
             revision, raw_body = remote["revision"], remote["body"]
-            enc_key = self.account.encryption_key() if hasattr(self.account, "encryption_key") else None
+            enc_key = self.account.encryption_key(strict=True)
             remote_was_plain = False
             if orc_crypto.is_envelope(raw_body):
                 expected_kid = raw_body.get("kid")
@@ -207,8 +207,9 @@ class InstructionSync:
                 if (not current() or os.path.realpath(store.main_path) != str(store.main_path)
                         or store.main_info()["digest"] != local):
                     raise ValueError(STALE)
-            wire_body = (orc_crypto.encrypt_json({"text": info["text"]}, enc_key, "connect:instructions")
-                         if enc_key is not None else info["text"])
+            if enc_key is None:
+                raise ValueError("Unlock settings sync before sharing instructions.")
+            wire_body = orc_crypto.encrypt_json({"text": info["text"]}, enc_key, "connect:instructions")
             saved = self.account.call(token, "PUT", PATH, {"revision": revision, "body": wire_body})
             if not isinstance(saved, dict) or saved.get("revision") != revision + 1:
                 raise ValueError(STALE)

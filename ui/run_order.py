@@ -13,6 +13,7 @@ SAYS = {
     "planning": "is still being planned", "plan-ready": "has a plan but no build yet",
     "building": "is still being built", "at-ship": "is waiting at Ship",
     "reviewing": "is still being reviewed", "build-failed": "has a build that failed",
+    "merge-stopped": "has a merge that stopped",
     "failed": "failed", "cancelled": "was cancelled", "pr-open": "has a PR that has not merged",
     "pr-closed": "had its PR closed",
 }

@@ -21,7 +21,7 @@ import { desktopUpdateStatuses, installUpdateNow, updateWaitedTooLong } from './
 import { openContextComposer } from './panel-navigation.js';
 import { syncConflictContext, syncConflictOf, syncConflictText } from './sync-conflict.js';
 import { numberPickIndex, numberPickLabel, shortcutMatches } from './shortcuts.js';
-import { laptopArrival, laptopMenuLive, refreshLaptopMenu, viewedInboxUnread, computerIcon, computerNoteHtml, markLinkedLaptopsChecked, openLaptop, refuseAsleep, registerLinkModeSetter, selectSidebarLaptop, sidebarLaptop, updateCurrentLaptopId, updateLinkRunListMode, updateLaptops } from './linked-runs.js';
+import { laptopArrival, laptopMenuLive, refreshLaptopMenu, viewedInboxUnread, computerIcon, computerNoteHtml, laptops, markLinkedLaptopsChecked, openLaptop, refuseAsleep, registerLinkModeSetter, selectSidebarLaptop, sidebarLaptop, updateCurrentLaptopId, updateLinkRunListMode, updateLaptops } from './linked-runs.js';
 import { captureSidebarSwitchState, isSettledByHand, restoreSeparateSidebarState, saveSeparateSidebarState, sidebarRunTitle, sidebarRunUnread } from './filters.js';
 import { leaveForLaptop, resetLaptopSwitch } from './laptop-switch.js';
 import { hasDesktopWindows, openInNewWindow, wantsNewWindow } from './desktop-windows.js';
@@ -63,8 +63,9 @@ function linkPeerHref(status, peer) {
 const LINK_UPDATE_FOR_PHONE = name => `Wake ${name} and check its connection in Account & devices`;
 
 // With one linked laptop and no runList mode the badge flips between the two.
-// Otherwise it opens `menu`, with per-laptop sidebar eye toggles in Combined
-// mode and a Run list mode switch on local windows.
+// Otherwise it opens `menu`, with a Run list mode switch on local windows. In
+// Combined mode each row also has a link toggle: a `hidden` laptop is out of
+// the combined list and keeps a list of its own.
 export function linkSwitchModel(status, all = false) {
   const peers = linkPeers(status);
   if (!peers.length) return null;
@@ -119,7 +120,7 @@ export function linkSwitchModel(status, all = false) {
   };
   return {
     text: asleep ? `${shown} · asleep` : shown,
-    label: `Showing ${shown}${asleep ? ', asleep' : ''}${hasHidden ? ` (${hiddenSet.size} hidden in sidebar)` : ''}. Switch to another laptop`,
+    label: `Showing ${shown}${asleep ? ', asleep' : ''}${hasHidden ? ` (${hiddenSet.size} kept separate)` : ''}. Switch to another laptop`,
     href: '',
     asleep,
     onPeer: !!shownPeer,
@@ -414,8 +415,8 @@ async function linkRefresh() {
 
 const NEW_WINDOW_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><path d="M12 11.5v5.5"/><path d="M9.25 14.25h5.5"/></svg>';
 const ASLEEP_ICON = '<svg class="asleep-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11h8l-8 10h8"/><path d="M14 3h7l-7 8h7"/></svg>';
-const EYE_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
-const EYE_OFF_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.4 16.4 0 0 1-2.9 3.8M6.5 6.9C3.9 8.6 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.7-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+const LINKED_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+const UNLINKED_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18.8 12.3 1.7-1.8a5 5 0 0 0-7-7l-1.7 1.7"/><path d="m5.2 11.8-1.7 1.7a5 5 0 0 0 7 7l1.7-1.7"/><path d="M8 2v3M2 8h3M16 19v3M19 16h3"/></svg>';
 
 function currentWindowLaptopId() {
   const shown = linkShownPeer(link.status);
@@ -434,7 +435,8 @@ function linkRender() {
   const currentId = link.status ? currentWindowLaptopId() : null;
   if (currentId) updateCurrentLaptopId(currentId, link.status.selfId);
   const model = linkSwitchModel(link.status, true);
-  const combined = link.status?.runList === 'combined';
+  // A laptop taken out of the combined list shows its own runs, as in Separate.
+  const combined = model?.mode === 'combined' && !model.menu.some(laptop => laptop.current && laptop.hidden);
   updateLinkRunListMode(model?.showMode ? model.mode : null);
   const destinations = model?.menu || [];
   if (link.status?.connect) {
@@ -443,7 +445,7 @@ function linkRender() {
   updateLaptops(combined ? destinations : [], destinations);
   refreshLinkedAlerts(link.status?.linkedAlerts !== false && !link.status?.remote ? destinations : []);
   if (link.checked) {
-    if (!combined) restoreSeparateSidebarState(currentId || 'self');
+    restoreSeparateSidebarState(currentId || 'self');
     markLinkedLaptopsChecked();
   }
   linkRenderSwitch();
@@ -805,10 +807,10 @@ function linkRenderMenu(menu, model) {
     }
     const hidden = !!laptop.hidden;
     const visLabel = !laptop.canHide
-      ? `Keep at least one laptop visible`
-      : hidden ? `Show ${laptop.name} runs in sidebar` : `Hide ${laptop.name} runs from sidebar`;
+      ? 'Keep at least one laptop in the combined list'
+      : hidden ? `Add ${laptop.name} to the combined list` : `Take ${laptop.name} out of the combined list`;
     const visBtn = model.showVisibility
-      ? `<button type="button" class="link-menu-vis" data-link-hide="${esc(laptop.id)}" aria-pressed="${hidden}" aria-label="${esc(visLabel)}" title="${esc(visLabel)}"${laptop.canHide ? '' : ' disabled'}>${hidden ? EYE_OFF_ICON : EYE_ICON}</button>`
+      ? `<button type="button" class="link-menu-vis" data-link-hide="${esc(laptop.id)}" aria-pressed="${hidden}" aria-label="${esc(visLabel)}" title="${esc(visLabel)}"${laptop.canHide ? '' : ' disabled'}>${hidden ? UNLINKED_ICON : LINKED_ICON}</button>`
       : '';
     const windowLabel = `Open ${laptop.name} in a new window`;
     const windowBtn = hasDesktopWindows() && laptop.href && !laptop.asleep
@@ -880,13 +882,14 @@ async function switchLaptop(laptop) {
     return;
   }
   const remote = link.status?.remote;
-  const combined = link.status?.runList === 'combined';
+  // The search and filters only travel between laptops that share a list.
+  const sharesList = laptops.length && !laptop.hidden;
   const keepEvals = /^#evals(?:\/|$)/.test(location.hash);
   try {
     await withSwitchDraft(laptop, remote, draft => {
       const targetHash = draft ? '#new' : keepEvals ? '#evals' : '';
       if (remote) return location.assign(switchHref(laptop.href, targetHash === '#evals' ? '#evals' : ''));
-      if (combined) return openLaptop(laptop.id, targetHash, { ...draft, machineOnly: true, list: captureSidebarSwitchState() },
+      if (sharesList) return openLaptop(laptop.id, targetHash, { ...draft, machineOnly: true, list: captureSidebarSwitchState() },
         destination => leaveForLaptop({ ...destination, href: switchHref(destination.href) }));
       if (draft) return openLaptop(laptop.id, '#new', draft, leaveSeparate);
       return leaveSeparate(laptop, targetHash);
@@ -899,7 +902,7 @@ async function switchLaptop(laptop) {
 function leaveSeparate(laptop, hash = '') {
   return leaveForLaptop({
     from: currentWindowLaptopId(), id: laptop.id, name: laptop.name, href: switchHref(laptop.href, hash),
-    quick: link.status?.runList === 'separate',
+    quick: !!link.status?.runList,
     markLeaving: () => markLeaving(laptop), putBadgeBack: linkRenderSwitch,
   });
 }
@@ -1082,7 +1085,7 @@ async function linkBannerClick(event) {
       announce('Deleted. It won’t be sent.');
     }
   } catch (error) {
-    announce(error.message);
+    showToast(error.message);
   }
   linkRender();
 }
@@ -1115,7 +1118,7 @@ function renderWifi(how) {
       qr = `<strong class="connect-number" translate="no">${esc(offer.code)}</strong>`;
       action += wifi.button('approve', 'Approve', { id: offer.id, primary: true, locked: unlocked !== offer.id });
     } else if (scan) {
-      hint = `In the Orc app, scan this code before ${clockText(offer.expiresAt)}. You’ll confirm the number here.`;
+      hint = `In the Orc app, scan this code before ${clockText(offer.expiresAt)}. You’ll confirm the number here. If scanning does nothing, update the Orc app: it needs a version from 31 December 2026 or later.`;
       qr = '<img width="180" height="180" alt="Scan with Orc on your phone">';
     } else {
       hint = 'A code is open in another window. Cancel to start again here.';
@@ -1132,12 +1135,18 @@ function renderWifi(how) {
   if (image && scan) drawPhoneQr(image, scan.qr);
 }
 
+const LINKED_CONTROL_HINT = 'A chat can merge, pause, message and look after its own runs when you ask it to. This computer still checks every request. You can only change this here.';
+
 export function linkSettingsHtml() {
   return `<div id="link-card" data-settings-anchor="linked-laptops">
     <div id="wifi-phone" data-part="wifi" aria-live="polite" hidden></div>
     <div class="lan-settings" role="group" aria-label="Linked laptops" aria-describedby="link-status">
       <orc-switch class="settings-check cp-power" id="set-link" label="Link with my other computers"></orc-switch>
       <p class="settings-note" id="link-status" role="status" aria-live="polite">Checking the linked laptops…</p>
+      <div id="linked-control" hidden><div class="connect-setting">
+        <orc-switch class="settings-check" id="set-linked-control" label="Let their chats control runs they opened here" description="${LINKED_CONTROL_HINT}"></orc-switch>
+        <p class="settings-hint" aria-hidden="true">${LINKED_CONTROL_HINT}</p>
+      </div></div>
       <div class="settings-field" id="link-run-list" hidden>
         <span>Run list</span>
         <orc-segmented id="link-mode" label="Run list" value="combined">
@@ -1200,6 +1209,9 @@ function linkRenderSettings() {
   if (toggle && document.activeElement !== toggle) toggle.checked = !!status?.enabled;
   // The switch has no disabled property of its own, only the attribute.
   if (toggle) toggle.toggleAttribute('disabled', !status?.eligible);
+  // A window showing another computer hears about this one, whose switch only changes here.
+  $('linked-control').hidden = !(peers.length && status.viewing === 'self' && typeof status.linkedControl === 'boolean');
+  $('set-linked-control').checked = !!status?.linkedControl;
   $('link-pair').hidden = !(status?.enabled && status.viewing === 'self');
   $('link-pair-title').textContent = peers.length ? 'Link another laptop' : 'Link a laptop';
   if (!peers.some(peer => (peer.id ?? '') === link.unlinking)) link.unlinking = null;
@@ -1446,14 +1458,17 @@ export function wireLinkSettings() {
   card.addEventListener('click', linkSettingsClick);
   card.addEventListener('click', linkSyncClick);
   card.addEventListener('click', linkFixClick);
-  $('set-link').addEventListener('change', async event => {
+  const save = (id, path, body) => $(id).addEventListener('change', async event => {
     try {
-      link.status = await linkCall('/enable', { enabled: event.target.checked });
+      link.status = await linkCall(path, body(event.target.checked));
+      linkSetActionStatus($('link-action-status'), '');
     } catch (error) {
-      $('link-action-status').textContent = error.message;
+      linkSetActionStatus($('link-action-status'), error.message, true);
     }
     linkRefresh();
   });
+  save('set-link', '/enable', enabled => ({ enabled }));
+  save('set-linked-control', '/linked-control', allowed => ({ allowed }));
   linkRenderSettings();
   linkRefresh();
 }
@@ -1511,7 +1526,7 @@ async function linkMenuItemClick(event) {
     if (!laptop || !laptop.canHide) return;
     const nextHidden = !laptop.hidden;
     if (await saveDisplay({ target: id, hidden: nextHidden })) {
-      announce(`${laptop.name} ${nextHidden ? 'hidden from' : 'shown in'} sidebar`);
+      announce(`${laptop.name} ${nextHidden ? 'taken out of' : 'added to'} the combined list`);
     }
     return;
   }

@@ -1,15 +1,15 @@
 """Project-scoped harness trust shared by setup and delegated task launches."""
 from __future__ import annotations
 
-import copy
 from contextlib import ExitStack
 import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 import tomllib
+
+import codex_toml
 
 
 class ProjectTrustError(ValueError):
@@ -58,39 +58,23 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
 def codex_trust_text(text: str, target: Path) -> str:
     try:
-        current = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        expected = tomllib.loads(text)
+    except (ValueError, RecursionError) as exc:
         raise ProjectTrustError(f"cannot parse Codex config: {exc}") from exc
-    expected = copy.deepcopy(current)
     projects = expected.setdefault('projects', {})
     if not isinstance(projects, dict):
         raise ProjectTrustError('Codex projects must be a table')
     project = projects.setdefault(str(target), {})
     if not isinstance(project, dict):
         raise ProjectTrustError('Codex project entry must be a table')
-    project['trust_level'] = 'trusted'
-    if current == expected:
+    if project.get('trust_level') == 'trusted':
         return text
-
-    # Validate each surgical edit against the complete parsed config so quoted
-    # keys, comments and unrelated settings keep their original bytes.
-    key = json.dumps(str(target), ensure_ascii=False)
-    candidates = [f'projects.{key}.trust_level = "trusted"\n' + text,
-                  text + f'\n[projects.{key}]\ntrust_level = "trusted"\n']
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if re.match(r'^\s*(?:trust_level|"trust_level"|\'trust_level\')\s*=', line):
-            candidates.append(''.join(lines[:index]) + 'trust_level = "trusted"\n'
-                              + ''.join(lines[index + 1:]))
-        if line.lstrip().startswith('['):
-            candidates.append(''.join(lines[:index + 1]) + '\ntrust_level = "trusted"\n'
-                              + ''.join(lines[index + 1:]))
-    for candidate in candidates:
-        try:
-            if tomllib.loads(candidate) == expected:
-                return candidate
-        except tomllib.TOMLDecodeError:
-            continue
+    if not isinstance(project.get('trust_level', ''), str):
+        raise ProjectTrustError('cannot safely edit Codex project trust: trust_level must be a string')
+    project['trust_level'] = 'trusted'
+    candidate = codex_toml.render(text, expected, 'projects', str(target))
+    if candidate is not None:
+        return candidate
     raise ProjectTrustError('cannot safely edit Codex project trust; use a [projects."<path>"] '
                             'table in config.toml')
 

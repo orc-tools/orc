@@ -230,9 +230,13 @@ def is_link(patch):
     return bool(re.search(r"(?m)^(?:new (?:file )?mode|index \S+) (?:120000|160000)$", _header(patch)))
 
 
+# Orc's own server is over 2 MB. Stay well clear of it and still bound each read.
+SOURCE_LIMIT = 8_000_000
+
+
 def source_reader(repo, layer, changes, new):
     """Read the new side of this patch only. Bound source size and never follow links."""
-    limit = 2_000_000
+    limit = SOURCE_LIMIT
 
     @functools.lru_cache(maxsize=1)
     def read(name):
@@ -471,6 +475,11 @@ def _blocking_summary(findings):
         return "%d blocking. %s — %s" % (len(blockers), local.finding_location(first), first["title"])
 
 
+def _incomplete_summary(names):
+    more = " (+%d more)" % (len(names) - 1) if len(names) > 1 else ""
+    return "Review incomplete. Could not analyze %s%s." % (json.dumps(names[0], ensure_ascii=False), more)
+
+
 def completed_build(run_dir, check, log):
     """After the reviewer exits, confirm its recorded verdict before granting proof."""
     if not log.strip():
@@ -489,7 +498,7 @@ def completed_build(run_dir, check, log):
         if not validated["verdict"]["ship"]:
             return "fail", _blocking_summary(validated["findings"]) or validated["verdict"]["summary"]
         if analysis.get("incomplete"):
-            return "skip", "Review incomplete. Some files could not be analyzed."
+            return "skip", _incomplete_summary(analysis["incomplete"])
         return "pass", validated["verdict"]["summary"]
     except (OSError, ValueError, app_plugins.PluginError, subprocess.TimeoutExpired, RecursionError):
         return "skip", "Review incomplete. No valid verdict for this checkout."
@@ -513,6 +522,8 @@ def build_check(run_dir, expected, output):
         emit(local._finding_line(item))
     emit(_receipt(Path(report["input"]).relative_to(Path(run_dir).resolve()).as_posix(), result))
     if "verdict" not in result:
+        # The check's row shows the last line.
+        emit(_incomplete_summary(analysis["incomplete"]))
         return 2
     emit(result["verdict"]["summary"])
     if blocking := _blocking_summary(result["findings"]):

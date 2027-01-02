@@ -41,8 +41,9 @@ and warns on fuzzy keyword overlaps.
 The user starts each build and ships each run (unless `--ship-when-done` was
 asked for): this run never does. `--list` shows where each opened run is and
 whether it is its turn. Each one sends a note back here when it is ready, done
-or failed; orc-note unwatch --to <run-id> stops that. A run on another
-computer appears as @computer:run-id.
+or failed, or its merge stops; orc-note unwatch --to <run-id> stops that. A run
+on another computer appears as @computer:run-id, the name `orc-run` takes to
+merge, pause or message it when the user asks.
 
 When one run needs another's work, open the first, then the second with
 `--after <first-run-id>`. A build waits until that run finishes. A plan is written
@@ -227,6 +228,8 @@ def show(run_id, reply):
     for run in runs:
         print("%-7s %-12s %s  %s" % (run.get("kind") or "", opened_runs.STAGES.get(run.get("stage"), run.get("stage")),
                                      run["runId"], run.get("title") or ""))
+        if run.get("threadId"):
+            print("    " + run["url"])
         for build in run.get("builds") or []:
             print("    build %s  %s  %s" % (build["runId"], build.get("status") or "",
                                             build.get("phase") or ""))

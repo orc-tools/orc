@@ -82,7 +82,7 @@ function part(rule, data, state, index, i, row, known, lost) {
   }[does];
   const inner = its.type !== 'button' ? line('text', name) : opens(rule, data, state, at, row, isPost ? line('label', 'Link words', 'Link words') + line('url', 'Address', 'https://')
     : line('label', 'Button words', 'Button words') + pick('What the button does', at + '.does', DOES, does) + (more ? more() : ''));
-  return `<li class="part"><div class="part-row" data-lift>${GRIP}<span class="part-name">${name}</span></div>
+  return `<li class="part"><div class="part-row">${GRIP}<span class="part-name">${name}</span></div>
     <div class="part-body">${inner}</div><button type="button" class="part-off" data-part-off="${i}" aria-label="Remove ${name.toLowerCase()}">${icon('failed')}</button></li>`;
 }
 

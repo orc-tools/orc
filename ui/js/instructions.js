@@ -2,7 +2,9 @@
 // ~/.orc/instructions/AGENTS.md, synced into each account's CLAUDE.md,
 // AGENTS.md or GEMINI.md.
 
+import { diffArrays } from '../vendor/orc-jsdiff.min.js';
 import { $, esc, announce, focusControl, relativeStamp } from './core.js';
+import { failureText } from './dom-text.js';
 import { onLiveEvent } from './live-events.js';
 import { harnessMark } from './agent-marks.js';
 import { readSessionDraft, saveSessionDraft } from './session-draft.js';
@@ -12,8 +14,9 @@ const API = '/api/instructions';
 const PANEL_ID = 'settings-panel-instructions';
 // Lines kept around a change when a comparison folds the matching stretches.
 const DIFF_CONTEXT = 3;
-// Past this many line pairs a comparison would stall the page.
-const DIFF_MAX_CELLS = 4_000_000;
+// Bound the visible edits and the time spent searching on the UI thread.
+// Long matching stretches cost no edits, even between distant changes.
+const DIFF_LIMITS = { maxEditLength: 4_000, timeout: 100 };
 
 const ICON = 'width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const DONE_ICON = `<svg ${ICON.replace('1.8', '2.2')}><path d="M5 12.5l4.5 4.5L19 7"/></svg>`;
@@ -98,41 +101,16 @@ async function call(path, body) {
 
 // ---- Comparison -----------------------------------------------------------
 
-// Lines of `a` and `b` in order, each marked same, del (only in a) or add
-// (only in b), from a longest common subsequence. Null when too large.
+// Compare whole lines, leaving a lone final newline for the separate message.
 export function diffLines(aText, bText) {
   const a = aText ? aText.replace(/\n$/, '').split('\n') : [];
   const b = bText ? bText.replace(/\n$/, '').split('\n') : [];
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-  const n = endA - start;
-  const m = endB - start;
-  if (n * m > DIFF_MAX_CELLS) return null;
-  const width = m + 1;
-  const table = new Uint32Array((n + 1) * width);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      table[i * width + j] = a[start + i] === b[start + j]
-        ? table[(i + 1) * width + j + 1] + 1
-        : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
-    }
-  }
-  const rows = a.slice(0, start).map(text => ({ op: 'same', text }));
-  let i = 0;
-  let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && a[start + i] === b[start + j]) {
-      rows.push({ op: 'same', text: a[start + i] }); i++; j++;
-    } else if (j < m && (i === n || table[i * width + j + 1] >= table[(i + 1) * width + j])) {
-      rows.push({ op: 'add', text: b[start + j] }); j++;
-    } else {
-      rows.push({ op: 'del', text: a[start + i] }); i++;
-    }
-  }
-  return rows.concat(a.slice(endA).map(text => ({ op: 'same', text })));
+  const changes = diffArrays(a, b, DIFF_LIMITS);
+  if (!changes) return null;
+  return changes.flatMap(({ added, removed, value }) => {
+    const op = added ? 'add' : removed ? 'del' : 'same';
+    return value.map(text => ({ op, text }));
+  });
 }
 
 // Folds long stretches of matching lines, keeping DIFF_CONTEXT either side
@@ -466,7 +444,7 @@ function renderBody({ editor = false } = {}) {
   if (!snapshot) {
     panel.setAttribute('aria-busy', String(!loadError));
     panel.innerHTML = loadError
-      ? `${INTRO_HTML}<orc-callout variant="red" heading="Could not read your accounts" live>${esc(loadError)}</orc-callout>`
+      ? `${INTRO_HTML}<orc-callout variant="red" heading="Could not read your accounts" live>${esc(loadError)} <button type="button" id="ins-reload" class="settings-btn-inline">Try again</button></orc-callout>`
       : instructionsPanelHtml();
     return;
   }
@@ -515,7 +493,7 @@ async function load() {
     accept(next);
   } catch (error) {
     if (seq !== loadSeq || !active) return;
-    loadError = error.message;
+    loadError = failureText(error.message);
     renderBody();
     announce(`Could not ${snapshot ? 'refresh' : 'read'} your accounts`);
   }
@@ -525,7 +503,7 @@ onLiveEvent('instructions', () => {
   if (active && !busy) load();
 });
 onLiveEvent('state', ({ reopened }) => {
-  if (reopened && active && !busy && snapshot?.scope) load();
+  if (reopened && active && !busy && (snapshot?.scope || loadError)) load();
 });
 
 function clearResults() {
@@ -573,7 +551,7 @@ async function act(key, path, body, after = () => '') {
     } else if (code === 'stale') {
       status[column] = { variant: 'yellow', text: 'Your accounts changed while you looked, so nothing was written. This is how they are now.' };
     } else {
-      status[column] = { variant: 'red', text: `That did not go through: ${error.message}` };
+      status[column] = { variant: 'red', text: `That did not go through: ${failureText(error.message)}` };
     }
     renderBody();
     restoreFocus(focused);
@@ -635,7 +613,7 @@ async function toggleCompare(id) {
     const { target } = await call(`/target?id=${encodeURIComponent(id)}`);
     if (comparing?.id === id) comparing = { id, text: target.text };
   } catch (error) {
-    if (comparing?.id === id) comparing = { id, error: error.message };
+    if (comparing?.id === id) comparing = { id, error: failureText(error.message) };
   }
   renderBody();
 }
@@ -709,6 +687,13 @@ function onClick(event) {
       return;
     case 'confirm': runConfirm(id); return;
     case 'compare': toggleCompare(id); return;
+    case 'ins-reload': {
+      const focused = focusedSelector();
+      button.textContent = 'Trying…';
+      // A moment first, so it shows that it tried however fast it fails.
+      setTimeout(async () => { await load(); restoreFocus(focused); }, 500);
+      return;
+    }
     default:
   }
 }
@@ -758,7 +743,7 @@ async function runSyncCommand() {
     accept(next);
   } catch (error) {
     if (seq !== loadSeq || !active) return;
-    loadError = error.message;
+    loadError = failureText(error.message);
     renderBody();
     announce('Could not read your accounts');
     return;

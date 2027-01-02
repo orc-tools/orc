@@ -3,6 +3,7 @@
 // and Resume QA preserve the live page, history, tool tabs, and note drafts.
 // Neither the Orc shell nor the privileged QA document is ever framed.
 
+import { DESIGN_TAB } from './design-window.js';
 import { QA_ROOM_MEDIA } from './layout-media.js';
 import { loadStyles } from './lazy-css.js';
 
@@ -34,6 +35,7 @@ function labelForHash(hash) {
   if (clean === 'servers' || clean.startsWith('servers/')) return 'Back to server logs';
   if (clean === 'qa' || clean.startsWith('qa/')) return 'Back to QA';
   if (clean === 'new' || clean.startsWith('new/')) return 'Back to home';
+  if (clean.split('/')[1] === DESIGN_TAB) return 'Back to Design';
   return 'Back to run';
 }
 

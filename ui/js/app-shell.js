@@ -1,6 +1,7 @@
 // orc-ui: Pane find, preview badge, browser-to-app handoff, polling boot, and lightbox.
 
 import { setupMarkup } from './image-markup.js';
+import { bindZoom, identity, Transform, zoomAround } from './zoom.js';
 import { feedbackRunId } from './image-feedback.js';
 import { openPairs, pairExportMenu, pairsFit, picturePair, pictureZoom, restorePictureFocus, sentScreens, tableScreens } from './picture-pairs.js';
 import { orcRegisterOverlayCloser } from './panel-navigation.js';
@@ -588,10 +589,11 @@ document.addEventListener('visibilitychange', () => {
   const zoomLevels = () => pictureZoom(lbImg.naturalWidth, lbImg.naturalHeight, lbImg.offsetWidth, stage.clientWidth);
   // ⌘] and ⌘[ zoom a step, as + and − do; Ctrl on Windows and Linux.
   const MOD = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || '') ? '⌘' : 'Ctrl+';
-  let scale = 1, tx = 0, ty = 0;
+  let camera = identity;
   // `ease` glides to the new place, for one step of zoom. A drag, a pinch and
   // the wheel follow the hand, so they never ease.
   function applyTransform(ease = false) {
+    const { k: scale, x: tx, y: ty } = camera;
     stage.classList.toggle('easing', ease);
     lbImg.style.transform = pins.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     pins.style.setProperty('--lb-unzoom', String(1 / scale));
@@ -607,33 +609,27 @@ document.addEventListener('visibilitychange', () => {
     zoomIn.disabled = atMax;
     placeBox();
   }
-  function resetZoom(ease = false) { scale = 1; tx = 0; ty = 0; applyTransform(ease); }
+  function resetZoom(ease = false) { camera = identity; applyTransform(ease); }
   // keep the image overlapping the stage — no dragging it fully out of view.
   // Worked out from the picture's laid-out size, which a glide in progress
   // does not change.
   function clampPan() {
+    const { k: scale, x, y } = camera;
     const maxX = Math.max(0, (lbImg.offsetWidth * scale - stage.clientWidth) / 2);
     const maxY = Math.max(0, (lbImg.offsetHeight * scale - stage.clientHeight) / 2);
-    tx = Math.max(-maxX, Math.min(maxX, tx));
-    ty = Math.max(-maxY, Math.min(maxY, ty));
+    camera = new Transform(scale, Math.max(-maxX, Math.min(maxX, x)), Math.max(-maxY, Math.min(maxY, y)));
   }
   function panBy(dx, dy) {
-    tx += dx;
-    ty += dy;
+    camera = camera.translate(dx / camera.k, dy / camera.k);
     clampPan();
     applyTransform();
   }
   // zoom by factor, keeping the point under (clientX,clientY) fixed
-  function zoomAt(factor, clientX, clientY, ease = false) {
-    const next = Math.max(MIN, Math.min(zoomLevels().max, scale * factor));
-    if (next === scale) return;
-    const r = stage.getBoundingClientRect();
-    const dx = clientX - (r.left + r.width / 2), dy = clientY - (r.top + r.height / 2);
-    const k = next / scale;
-    tx = dx - k * (dx - tx);
-    ty = dy - k * (dy - ty);
-    scale = next;
-    if (scale === MIN) { tx = 0; ty = 0; }
+  function zoomAt(factor, clientX, clientY, ease = false, dx = 0, dy = 0) {
+    const next = Math.max(MIN, Math.min(zoomLevels().max, camera.k * factor));
+    if (next === MIN) return resetZoom(ease);
+    const c = pictureCentre();
+    camera = zoomAround(camera, next, clientX - c.x, clientY - c.y, dx, dy);
     clampPan();
     applyTransform(ease);
   }
@@ -645,7 +641,7 @@ document.addEventListener('visibilitychange', () => {
   // zoom, all the way back to the fitted picture. The bar's buttons and the
   // keys zoom further.
   function toggleZoom(clientX, clientY) {
-    if (scale > MIN) resetZoom(true);
+    if (camera.k > MIN) resetZoom(true);
     else zoomAt(zoomLevels().click, clientX, clientY, true);
   }
   // The middle of the picture as laid out, in the window: zoom and pan are
@@ -658,13 +654,13 @@ document.addEventListener('visibilitychange', () => {
   // Where a spot on the picture (0 to 1 each way) sits in the window, and back.
   function spotPoint(place) {
     const c = pictureCentre();
-    return { x: c.x + tx + scale * (place.x - .5) * lbImg.offsetWidth, y: c.y + ty + scale * (place.y - .5) * lbImg.offsetHeight };
+    return { x: c.x + camera.applyX((place.x - .5) * lbImg.offsetWidth), y: c.y + camera.applyY((place.y - .5) * lbImg.offsetHeight) };
   }
   function pointSpot(clientX, clientY) {
     const c = pictureCentre();
     const unit = value => Math.min(1, Math.max(0, value));
-    return { x: unit((clientX - c.x - tx) / scale / (lbImg.offsetWidth || 1) + .5),
-      y: unit((clientY - c.y - ty) / scale / (lbImg.offsetHeight || 1) + .5) };
+    return { x: unit(camera.invertX(clientX - c.x) / (lbImg.offsetWidth || 1) + .5),
+      y: unit(camera.invertY(clientY - c.y) / (lbImg.offsetHeight || 1) + .5) };
   }
 
   // ---------- notes on a plan's pictures ----------
@@ -1124,25 +1120,14 @@ document.addEventListener('visibilitychange', () => {
   prevBtn.addEventListener('click', () => show(at - 1));
   nextBtn.addEventListener('click', () => show(at + 1));
 
-  // Browsers expose trackpad pinch as a wheel event with Ctrl held. Ordinary
-  // two-finger scrolling should move a zoomed image instead of changing scale.
-  function handleLightboxWheel(e) {
-    if (e.ctrlKey) {
-      e.preventDefault();
-      const factor = Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01);
-      zoomAt(factor, e.clientX, e.clientY);
-      return;
-    }
-    if (scale <= MIN) return;
-    e.preventDefault();
-    const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaMode === 2 ? e.deltaX * stage.clientWidth : e.deltaX;
-    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * stage.clientHeight : e.deltaY;
-    tx -= dx;
-    ty -= dy;
-    clampPan();
-    applyTransform();
-  }
-  stage.addEventListener('wheel', handleLightboxWheel, { passive: false });
+  const fingers = bindZoom(stage, {
+    scale: () => camera.k,
+    zoomBy: (by, point, dx, dy) => zoomAt(by, point.clientX, point.clientY, false, dx, dy),
+    scroll(_, dx, dy) {
+      if (camera.k <= MIN) return false;
+      panBy(-dx, -dy);
+    },
+  });
   // drag to pan; a press that doesn't move toggles the zoom, or with Annotate on pins a note
   let dragging = false, moved = false, sx = 0, sy = 0, suppressClose = false, touchPress = false;
   // clear the drag-swallow flag on any new press, in case the drag ended off-stage
@@ -1176,48 +1161,32 @@ document.addEventListener('visibilitychange', () => {
   // two fingers pinch, and a double-tap toggles zoom. A single tap on the image
   // does nothing so a slow swipe can't zoom by accident; a tap on the backdrop
   // still closes through the click below.
-  const fingers = new Map();
-  let swipe = null, pinched = false, lastTap = null;
+  let swipe = null, lastTap = null;
   const SWIPE_MIN = 50, TAP_SLOP = 10, DOUBLE_TAP_MS = 300;
   stage.addEventListener('pointerdown', e => {
     if (e.pointerType !== 'touch') return;
     // No preventDefault: in WebKit it also cancels the long press that opens
     // Save to Photos and Share. touch-action: none already stops page scroll and zoom.
     suppressClose = false;
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (fingers.size === 1) {
-      pinched = false;
-      swipe = { x: e.clientX, y: e.clientY, moved: false, onImg: e.target === lbImg };
-    } else {
-      pinched = true;
-      swipe = null;
-    }
+    fingers.down(e);
+    swipe = fingers.count === 1 ? { x: e.clientX, y: e.clientY, moved: false, onImg: e.target === lbImg } : null;
+    if (!swipe) lastTap = null;
   });
   stage.addEventListener('pointermove', e => {
-    const prev = fingers.get(e.pointerId);
-    if (!prev) return;
-    if (fingers.size === 2) {
-      const [a, b] = [...fingers.values()];
-      const other = a === prev ? b : a;
-      const before = Math.hypot(prev.x - other.x, prev.y - other.y);
-      const after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
-      if (before > 0) zoomAt(after / before, (e.clientX + other.x) / 2, (e.clientY + other.y) / 2);
-    } else if (fingers.size === 1 && !markup.active) {
-      if (swipe && !swipe.moved && Math.hypot(e.clientX - swipe.x, e.clientY - swipe.y) > TAP_SLOP) swipe.moved = true;
-      if (scale > MIN) panBy(e.clientX - prev.x, e.clientY - prev.y);
-    }
-    prev.x = e.clientX;
-    prev.y = e.clientY;
+    const prev = fingers.move(e);
+    if (!prev || markup.active) return;
+    if (swipe && !swipe.moved && Math.hypot(e.clientX - swipe.x, e.clientY - swipe.y) > TAP_SLOP) swipe.moved = true;
+    if (camera.k > MIN) panBy(e.clientX - prev.clientX, e.clientY - prev.clientY);
   });
   function endTouch(e) {
-    if (!fingers.delete(e.pointerId) || fingers.size) return;
+    if (!fingers.up(e) || fingers.count) return;
     const s = swipe;
     swipe = null;
-    if (markup.active || pinched || !s) { suppressClose = true; return; }
+    if (markup.active || !s) { suppressClose = true; return; }
     const dx = e.clientX - s.x, dy = e.clientY - s.y;
     if (s.moved) {
       suppressClose = true;
-      if (e.type === 'pointerup' && scale <= MIN && items.length > 1 && !writing() &&
+      if (e.type === 'pointerup' && camera.k <= MIN && items.length > 1 && !writing() &&
           Math.abs(dx) >= SWIPE_MIN && Math.abs(dx) > Math.abs(dy) * 1.5) show(at + (dx < 0 ? 1 : -1));
       return;
     }

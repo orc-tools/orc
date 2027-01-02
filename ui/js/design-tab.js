@@ -1,8 +1,10 @@
-// The Design tab beside Chat and QA: how close the build is to Figma, and each
-// thing that is off or asked about as a line you settle with the run's agent,
-// next to both sides on one canvas (design-bench.js). Whose turn a line is and
-// what a press sends are design-talk.js's. Opening the tab, a frame or a line
-// reads the run's own files and sends the run nothing; every message is a press.
+// The Design tab: Figma and the build side by side over the whole window
+// (design-window.js), to point at and compare (design-bench.js). Its header says
+// how close the build is and opens the list beside them, where each thing that is
+// off or asked about is a line you settle with the run's agent. Whose turn a line
+// is and what a press sends are design-talk.js's. What Orc cannot match by itself
+// Claude can, from a button. Opening the tab, a frame or a line reads the run's
+// own files and sends the run nothing; every message is a press.
 import { focusControl, relativeStamp } from './core.js';
 import { signInWords } from './figma-sign-in.js';
 import { agentName } from './harnesses.js';
@@ -11,6 +13,7 @@ import { qaInPlace } from './qa-launch.js';
 import { agentWorking } from './run-presentation.js';
 import { createBench } from './design-bench.js';
 import { mountDesignDock, realAppHtml } from './design-dock.js';
+import { coverRun, leaveDesign } from './design-window.js';
 import { answersFor, factsOf, frameSays, headline, ignoredOf, isOffLine, isSettled, letDecide, messageFor, placesOf, recordFor, rowSays, tally, titleOf } from './design-talk.js';
 import { ANSWERS, askRun, postFigma, safe, sayOnDesign } from './figma-actions.js';
 
@@ -20,6 +23,8 @@ const FRESH_MS = 4000;
 const WAITING_MS = 3000;
 // How often the run's files are read while the agent has a line.
 const ON_IT_MS = 2500;
+// How often they are read while Claude works out what goes with what.
+const ASKING_MS = 1500;
 // How long asking the run to read a frame holds off asking again.
 const ASKED_MS = 2 * 60 * 1000;
 // The run says it is working a moment after a press.
@@ -37,16 +42,23 @@ const pending = new Set(['waiting', 'terminal']);
 const icon = body => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const UP = icon('<path d="M8 13V3.5"/><path d="M4 7.5l4-4 4 4"/>');
 const DOWN = icon('<path d="M4.5 6.5L8 10l3.5-3.5"/>');
+const BACK = icon('<path d="M9.5 3.5L5 8l4.5 4.5"/>');
 const TICK = icon('<path d="M3.5 8.5l3 3 6-7"/>');
 const AGAIN = icon('<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/>');
 const SPINNER = '<i class="status-spinner" aria-hidden="true"></i>';
 
 const stamp = at => (at ? relativeStamp(new Date(at)).replace(/^Just now$/, 'just now') : '');
 
-// Whether the sizes you can ignore are unfolded, on every run and after a reload.
-const IGNORED_KEY = 'orc-design-ignored';
-let ignoredOpen = true;
-try { ignoredOpen = localStorage.getItem(IGNORED_KEY) !== 'closed'; } catch {}
+// What is open here on every run and after a reload: the list, which starts
+// closed, and the sizes you can ignore in it.
+const fold = (key, open) => {
+  try { open = (localStorage.getItem(key) || (open ? 'open' : 'closed')) === 'open'; } catch {}
+  return { get open() { return open; }, set open(now) {
+    open = now;
+    try { localStorage.setItem(key, now ? 'open' : 'closed'); } catch {}
+  } };
+};
+const list = fold('orc-design-list', false), ignoredSizes = fold('orc-design-ignored', true);
 
 // What you have open, typed and sent on each run, kept while Orc is open, so
 // leaving the tab loses nothing and a send that fails still finds its words.
@@ -61,6 +73,7 @@ function memoryOf(runId) {
       sending: new Map(),   // what is on its way, by line
       pressed: new Map(),   // when you last sent something on a line
       errors: new Map(),
+      matching: new Map(),  // each frame Claude was asked about: {step, problem}
       settledOpen: false,
       queue: Promise.resolve(),
       changed: () => {},
@@ -186,13 +199,37 @@ export function mountDesignTab({ run, slot, signal }) {
   slot.replaceChildren(root);
   const find = selector => root.querySelector(selector);
   const isCompact = () => root.classList.contains('compact');
+  // On a phone the list is under the picture, so it is never shut.
+  const isQuiet = () => !list.open && !isCompact();
+  const tools = document.createElement('div');
+  tools.className = 'fd-tools';
   const resize = new ResizeObserver(() => {
-    const compact = root.clientWidth > 0 && root.clientWidth < COMPACT;
+    const compact = root.clientWidth > 0 && root.clientWidth < COMPACT, changed = compact !== isCompact();
     root.classList.toggle('compact', compact);
     root.style.setProperty('--fd-tab', `${root.clientHeight}px`);
-    bench?.setCompact(compact);
+    if (!bench || !changed) return;
+    placeTools();
+    bench.setCompact(compact);
+    paintRail();
   });
   resize.observe(root);
+  // They stay on the picture while the list scrolls under it.
+  const placeTools = () => (isCompact() ? find('.fd-stage').prepend(tools) : find('.fd-head').append(tools));
+
+  // Over the window, with the way back in it from the start.
+  function openOver() {
+    root.innerHTML = `<header class="fd-head"><button type="button" class="fd-back" data-act="leave">${BACK}<span>Back to run</span></button><div class="fd-name"></div>
+        <button type="button" class="fd-count" data-act="list" aria-controls="fd-rail"></button><orc-button class="fd-claude" variant="ghost" size="compact" data-act="claude" hidden></orc-button></header>
+      <p class="fd-note-line no" role="alert" hidden></p>
+      <section class="fd-rail" id="fd-rail" aria-label="How close the build is"><div class="fd-top"></div><div class="fd-lists" tabindex="-1"></div><div class="fd-foot" hidden></div></section>
+      <section class="fd-stage"></section>`;
+    root.classList.toggle('is-quiet', isQuiet());
+    coverRun(true);
+    // The tab it was opened with is under it now.
+    if (document.activeElement?.closest('#tabbar, #head')) find('.fd-back').focus({ preventScroll: true });
+  }
+  // The run's files say whether there is a design to show, before it is read.
+  if ((run.files || []).some(({ path }) => /^figma\/[^/]+\/frame\.json$/.test(path))) openOver();
 
   // The box you type in is one node for as long as the tab is up. A new reading
   // moves it, and never makes another.
@@ -306,15 +343,16 @@ export function mountDesignTab({ run, slot, signal }) {
   function paintRail() {
     // Text being put together in an input method would be lost with its box.
     if (!here() || composing || signal.aborted) return;
-    const board = here(), { frame } = board;
+    const board = here(), { frame } = board, quiet = isQuiet();
+    root.classList.toggle('is-quiet', quiet);
     paintSwitch();
     paintAgain();
     const count = countOf(frame);
     noteSettled(frame, count.lines);
-    const { list, settled } = groups(count.lines);
-    listed = [...list, ...settled];
+    const { list: lines, settled } = groups(count.lines);
+    listed = [...lines, ...settled];
     // With nothing open, the first line that is yours opens itself.
-    let open = memory.open.get(frame.slug);
+    let open = openKey();
     const lost = open !== null && !listed.some(line => line.key === open);
     if (lost) {
       open = listed.find(line => count.yours.some(item => item.key === line.key))?.key;
@@ -336,22 +374,87 @@ export function mountDesignTab({ run, slot, signal }) {
       return `<button type="button" class="fd-frame" data-board="${safe(item.key)}" aria-current="${item === board}"><span>${safe(item.name)}</span><small class="${tone}">${says}</small></button>`;
     };
     const top = headline(frame.status, count, { agent: agent(), when: stamp(frame.built?.checkedAt), finished: closed(), commentsIssue: frame.commentsIssue, sizes: frame.sizes });
+    paintHead(board, linked, top);
     const decide = closed() || count.yours.length < DECIDE_MIN ? '' : count.begun || count.yours.length < count.left.length ? 'the rest' : `all ${count.yours.length}`;
     drawParts([
-      ['.fd-top', `<h2>${safe(board.name)}</h2><p class="fd-verdict"><b class="${top.tone}">${top.tone === 'on' ? SPINNER : ''}${safe(top.says)}</b>${safe(top.under)}</p>`],
+      ['.fd-top', `<p>${safe(top.under)}</p>`],
       ['.fd-lists', `${linked.length > 1 ? `<div class="fd-frames" role="group" aria-label="Frames">${linked.map(frameHtml).join('')}</div>` : ''}
-        ${list.length ? `<ul>${list.map(itemHtml).join('')}</ul>` : ''}
+        ${lines.length ? `<ul>${lines.map(itemHtml).join('')}</ul>` : ''}
         ${settled.length ? foldHtml('fd-settled', 'settled', `Settled <span>${settled.length}</span>`, memory.settledOpen, `<ul>${settled.map(itemHtml).join('')}</ul>`) : ''}
-        ${ignored.length ? foldHtml('fd-ignored', 'ignored', `${ignored.reduce((sum, { count: some }) => sum + some, 0)} you can ignore`, ignoredOpen,
+        ${ignored.length ? foldHtml('fd-ignored', 'ignored', `${ignored.reduce((sum, { count: some }) => sum + some, 0)} you can ignore`, ignoredSizes.open,
     `<ul class="fd-ignored">${ignored.map(({ count: some, says }) => `<li><b>${some}</b><span>${says}</span></li>`).join('')}</ul>`) : ''}
         ${unreadHtml(data.links, asked)}<p class="fd-error" role="alert"${error ? '' : ' hidden'}>${safe(error)}</p>`],
       ['.fd-foot', decide && `<orc-button variant="ghost" data-act="all">Let ${safe(agent())} decide ${decide}</orc-button>`],
     ]);
-    bench.setLines({ open: open || null, place: memory.place, closed: closed(), fixed: listed.filter(line => line.state === 'fixed' && lingering.has(line.key)).map(line => line.key),
+    bench.setLines({ open: open || null, place: memory.place, closed: closed(), quiet, fixed: listed.filter(line => line.state === 'fixed' && lingering.has(line.key)).map(line => line.key),
       lines: listed.map(line => ({ ...line, author: noteOf(line, agent()).by, asked: count.turns.get(line.key) === 'asked' })) });
     if (lost && open) bench.look(open);
     drawn = true;
     if (count.left.length > count.yours.length) later(ON_IT_MS);
+  }
+
+  // The bar over both sides: which frame this is, how close it is, which opens the
+  // list, and what Claude can still work out.
+  function paintHead(board, linked, top) {
+    const verdict = find('.fd-count'), claude = find('.fd-claude'), about = claudeSays(board.frame);
+    drawIn(find('.fd-name'), linked.length > 1 ? `<orc-select size="compact" aria-label="Frame">${linked.map(item =>
+      `<option value="${safe(item.key)}"${item === board ? ' selected' : ''}>${safe(item.name)}</option>`).join('')}</orc-select>` : `<h2>${safe(board.name)}</h2>`);
+    drawIn(verdict, `${top.tone === 'on' ? SPINNER : ''}<span>${safe(top.says)}</span>${DOWN}`);
+    verdict.className = `fd-count ${top.tone}`;
+    verdict.setAttribute('aria-expanded', String(list.open));
+    claude.hidden = !about.text;
+    drawIn(claude, `${about.busy ? SPINNER : ''}${safe(about.text)}`);
+    if (about.busy) claude.setAttribute('aria-disabled', 'true'); else claude.removeAttribute('aria-disabled');
+    const note = find('.fd-note-line');
+    note.hidden = !about.problem;
+    if (note.textContent !== about.problem) note.textContent = about.problem;
+  }
+  function drawIn(node, html) {
+    if (node.drawn === html) return;
+    node.drawn = html;
+    node.innerHTML = html;
+  }
+
+  // Opens the list beside the two sides, or shuts it.
+  function showList(open) {
+    list.open = open;
+    paintRail();
+  }
+
+  // ---------- what Claude works out ----------
+  // What the button in the header says: what Orc could not match by itself, or the
+  // fonts and colours the run never read from Figma.
+  function claudeSays(frame) {
+    const { step, error: failed } = frame.asking, { layers, elements } = bench.rest();
+    const problem = failed || memory.matching.get(frame.slug)?.problem || '';
+    if (step && !failed) return { busy: true, text: step === 'look' ? 'Claude is reading the rest in Figma' : 'Claude is matching the rest', problem: '' };
+    if (!frame.built) return { problem };
+    if (layers.length && elements.length) return { text: `Match ${layers.length} more with Claude`, problem };
+    return { text: frame.looks.unread ? 'Read the fonts and colours from Figma' : '', problem };
+  }
+
+  async function beginStep(frame, step) {
+    const kept = memory.matching.get(frame.slug);
+    memory.matching.set(frame.slug, { step, problem: kept?.problem || '' });
+    memory.changed(await postFigma(`${base}/design`, { action: step, frame: frame.slug, ...(step === 'match' && bench.rest()) }));
+  }
+  // One press reads what the run has not, which often settles it, and then matches
+  // what is still alone.
+  async function askClaude(frame) {
+    memory.matching.delete(frame.slug);
+    await beginStep(frame, frame.looks.unread ? 'look' : 'match');
+  }
+  function followClaude(frame) {
+    const mine = memory.matching.get(frame.slug), { step, error: failed } = frame.asking;
+    if (step && !failed) return void later(ASKING_MS);
+    if (!mine?.step) return;
+    memory.matching.set(frame.slug, { step: null, problem: failed || mine.problem });
+    const { layers, elements } = bench.rest();
+    if (mine.step === 'look' && layers.length && elements.length) beginStep(frame, 'match').catch(failure => claudeFailed(frame, failure));
+  }
+  function claudeFailed(frame, failure) {
+    memory.matching.set(frame.slug, { step: null, problem: failure.message });
+    paintRail();
   }
 
   // Draws the parts that changed, with the keyboard, the caret and the scroll
@@ -422,7 +525,9 @@ export function mountDesignTab({ run, slot, signal }) {
   }
 
   // ---------- what a press does ----------
-  const openNow = () => listed.find(line => line.key === memory.open.get(here()?.frame.slug));
+  // The open line, which only the list shows.
+  const openKey = () => (isQuiet() || !here() ? null : memory.open.get(here().frame.slug));
+  const openNow = () => listed.find(line => line.key === openKey());
 
   function openLine(key, { type = false, stay = false, place = 0 } = {}) {
     memory.place = place;
@@ -456,6 +561,7 @@ export function mountDesignTab({ run, slot, signal }) {
 
   // A part with a line of its own opens it; any other gets a comment of yours.
   function pressPart(pair) {
+    if (isQuiet()) list.open = true;
     const { slug, built: page } = here().frame;
     const placeIn = line => placesOf(line).findIndex(({ layers }) => layers.length === 1 && layers[0] === pair.id);
     const own = listed.find(line => placeIn(line) >= 0 && (line.kind === 'part' || (isOffLine(line) && !isSettled(line))));
@@ -564,6 +670,7 @@ export function mountDesignTab({ run, slot, signal }) {
     if (!data || signal.aborted) return;
     if (!data.frames.length) {
       bench = null;
+      coverRun(false);
       const html = startHtml(data, { asked: asks.size > 0, error });
       if (root.dataset.html !== html) {
         root.dataset.html = html;
@@ -573,16 +680,16 @@ export function mountDesignTab({ run, slot, signal }) {
     }
     if (!bench) {
       delete root.dataset.html;
-      root.innerHTML = `<section class="fd-rail" aria-label="How close the build is"><div class="fd-top"></div><div class="fd-lists" tabindex="-1"></div><div class="fd-foot" hidden></div></section>
-        <section class="fd-stage"></section>`;
+      if (!find('.fd-head')) openOver();
       bench = createBench(find('.fd-stage'), {
-        runId: run.id, signal,
+        runId: run.id, signal, bar: tools,
         onLine: (key, place) => openLine(key, { place, type: listed.some(line => line.key === key && !isOffLine(line)) }),
         onPart: pressPart,
         onFrame: showFrame,
-        onEmpty: letGo,
+        onEmpty: () => { if (!isQuiet()) letGo(); },
         onHover: key => { over = key; paintOver(); },
       });
+      placeTools();
       bench.setCompact(isCompact());
       bench.panes.figma.end.innerHTML = `<button type="button" class="fd-again" data-act="again" aria-label="Read the design again">${AGAIN}</button>`;
       const lists = find('.fd-lists');
@@ -593,6 +700,7 @@ export function mountDesignTab({ run, slot, signal }) {
     await bench.setFrames(data.frames);
     if (signal.aborted) return;
     paintRail();
+    followClaude(here().frame);
     const after = openNow();
     if (before && after?.key === before.key && after.talk.length > before.talk.length) showLast();
   }
@@ -605,6 +713,7 @@ export function mountDesignTab({ run, slot, signal }) {
   function showFrame(key) {
     bench.showBoard(key);
     paintRail();
+    followClaude(here().frame);
   }
 
   // Reads again after `ms`, unless something already asked for that sooner.
@@ -633,13 +742,18 @@ export function mountDesignTab({ run, slot, signal }) {
       await paint();
     }).catch(failure => {
       if (failure.name === 'AbortError') return;
-      if (!data) root.innerHTML = `<p class="fd-error" role="alert">${safe(failure.message)}</p>`;
+      if (!data) {
+        coverRun(false);
+        root.innerHTML = `<p class="fd-error" role="alert">${safe(failure.message)}</p>`;
+      }
       else later(FRESH_MS);
     }).finally(() => { reading = null; });
     return reading;
   }
 
   async function act(button, action) {
+    if (action === 'leave') return leaveDesign();
+    if (action === 'list') return isCompact() ? null : showList(!list.open);
     if (action === 'send') return send();
     if (action === 'next') return next(memory.open.get(here().frame.slug));
     if (action === 'all') return decideAll();
@@ -654,11 +768,14 @@ export function mountDesignTab({ run, slot, signal }) {
       return paintRail();
     }
     if (action === 'ignored') {
-      ignoredOpen = !ignoredOpen;
-      try { localStorage.setItem(IGNORED_KEY, ignoredOpen ? 'open' : 'closed'); } catch {}
+      ignoredSizes.open = !ignoredSizes.open;
       return paintRail();
     }
     if (button.getAttribute('aria-disabled') === 'true') return;
+    if (action === 'claude') {
+      const { frame } = here();
+      return askClaude(frame).catch(failure => claudeFailed(frame, failure));
+    }
     button.setAttribute('aria-disabled', 'true');
     error = '';
     try {
@@ -687,11 +804,14 @@ export function mountDesignTab({ run, slot, signal }) {
     else if (target.getAttribute('aria-expanded') === 'true') letGo();
     else openLine(target.dataset.line);
   }, { signal });
+  root.addEventListener('change', event => {
+    if (event.target.closest('.fd-name')) showFrame(event.target.closest('orc-select').value);
+  }, { signal });
 
   // The keyboard in the list. What it takes stops here: Orc has shortcuts on
   // plain letters.
   root.addEventListener('keydown', event => {
-    if (!bench || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+    if (!bench || isQuiet() || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return;
     if (event.target.closest('.fd-stage') && event.key !== 'Escape') return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (event.key === 'Escape') letGo();
@@ -720,6 +840,7 @@ export function mountDesignTab({ run, slot, signal }) {
     clearTimeout(timer);
     for (const wait of lingering.values()) clearTimeout(wait);
     resize.disconnect();
+    coverRun(false);
   }, { once: true });
   // Times such as "3 minutes ago", and anything the run wrote meanwhile.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); }, { signal });

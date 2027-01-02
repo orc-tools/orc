@@ -53,8 +53,7 @@ function loadingNavItems() {
     if (buttons.has(id)) return buttons.get(id);
     if (!pluginEnabled(key)) return null;
     const label = caption || window.ORC_APP_PLUGINS.plugins.find(p => p.id === key).name;
-    // The ribbon copies SVGs only. Datadog uses an image.
-    return { id, label, utility: id === 'stay-awake', iconHtml: key === 'datadog' ? '' : '<svg></svg>' };
+    return { id, label, utility: id === 'stay-awake', iconHtml: '<svg></svg>' };
   };
   const runs = buttons.get('runs-btn');
   const feedback = plugin('feedback-recording', 'feedback-btn', 'Feedback');
@@ -66,7 +65,7 @@ function loadingNavItems() {
     buttons.get('stats-btn'), buttons.get('run-gallery-btn'), plugin('evals'), !runs && feedback, plugin('calendar'), plugin('vaults'),
     plugin('pull-requests', 'prs-btn', 'PRs'), plugin('postgres'),
     plugin('automations'), plugin('datadog'), runs && feedback, plugin('mcp-client', 'mcp-client-btn', 'MCP'),
-    plugin('orc-hive', 'orc-hive-btn', 'Hive'), plugin('link-arcade'),
+    plugin('orc-hive', 'orc-hive-btn', 'Hive'),
     ...utilities,
   ].filter(Boolean);
   const hiddenIds = new Set(hiddenNavIds());

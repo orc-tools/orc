@@ -78,9 +78,9 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     store = campaign_store.Store(CONFIG_DIR, encryption_key=campaign_store.read_key)
-    if getattr(args, "slug", None):
-        args.slug = store.resolve(args.slug)
     try:
+        if getattr(args, "slug", None):
+            args.slug = store.resolve(args.slug)
         if args.command == "list":
             rows = store.list()
             if args.json:

@@ -1,0 +1,9 @@
+{
+  "module": "six",
+  "wheel": "six-1.17.0-py2.py3-none-any.whl",
+  "wheelSha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+  "requires": [],
+  "bytes": 9492,
+  "sha256": "102d52a2083f6169a942829e7eee479f4caa2c35b92d16f399d0aac72e271fe8",
+  "licenseSha256": "a399e74bc284256c7d8f390cca8e849268f70bcf4f326bdd9337541361e54770"
+}

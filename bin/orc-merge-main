@@ -1322,6 +1322,18 @@ def _merge_main(runs_dir, run_id, claim_token, post_merge=False):
             raise MergeError("terminal run has inconsistent merge trace metadata")
         return merge_commit, True, None, target_branch
 
+    if meta.get("ampThread") and meta.get("openedByRun") and not is_ancestor(target, source_head, target_head):
+        import run_checks
+        try:
+            run_checks.require_amp_integration(str(run_dir), meta, source_head, target_head)
+            import linked_pr
+            if meta["ampThread"].get("id"):
+                linked_pr.refresh_amp_return(run_dir, meta, target_branch)
+            if meta["ampThread"].get("prHead"):
+                linked_pr.verify_amp_pull(target, meta, target_branch)
+        except (run_checks.CheckError, ValueError) as error:
+            raise MergeError(str(error)) from error
+
     if attempt.resolving:
         adopt_resolved_source(attempt, meta, target, source_head, target_head)
     contained = is_ancestor(target, source_head, target_head)

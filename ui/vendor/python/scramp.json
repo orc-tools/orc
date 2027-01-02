@@ -1,0 +1,11 @@
+{
+  "module": "scramp",
+  "wheel": "scramp-1.5.0-py3-none-any.whl",
+  "wheelSha256": "8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa",
+  "requires": [
+    "asn1crypto"
+  ],
+  "bytes": 18837,
+  "sha256": "0f62ed97d5f2906b9df7432d716bbb3a347771dada07d42bef0508577aa7c21d",
+  "licenseSha256": "de5a04ffb036bc735e9df6522ee1ca2360d7ec465f02e78c0e944965c61f11d9"
+}

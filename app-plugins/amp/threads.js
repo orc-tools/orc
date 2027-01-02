@@ -2,7 +2,7 @@
 // sidebar is selected. Refresh older pages as well while a question is pending.
 import { activeThreadSource, selectThreadSource, threadRunning } from '/js/plugin-threads.js';
 import { cachedConfigData, fetchConfigData } from '/js/config-data.js';
-import { announce, setSidebarOpen } from '/js/core.js';
+import { announce, setSidebarOpen, showToast } from '/js/core.js';
 import { watchNews } from './news.js';
 
 const POLL_MS = 60000;
@@ -35,16 +35,32 @@ export function listThreads({ signal, threads, view, base, signIn }) {
     chat?.dispose();
     chat = mounting = null;
   }
+  function refreshList(archivedId) {
+    // A full refresh can take several pages. Retire the confirmed row now,
+    // before another swipe can submit it again.
+    if (archivedId) {
+      observations.delete(archivedId);
+      rows.delete(archivedId);
+      publish();
+    }
+    load();
+  }
+
+  async function getChat() {
+    const pending = mounting ||= import('./thread-chat.js');
+    const module = await pending;
+    if (signal.aborted || pending !== mounting) return;
+    return chat ||= module.mount(base, refreshList, updateState, showWaiting);
+  }
+
   view({
     hash: 'amp-thread', subroutes: true, hide: close,
     async show(hash) {
       current = hash;
       pendingSelection = true;
       selectCurrent();
-      const pending = mounting ||= import('./thread-chat.js');
-      const module = await pending;
-      if (signal.aborted || pending !== mounting || current !== hash) return;
-      chat ||= module.mount(base, load, updateState, showWaiting);
+      const opened = await getChat();
+      if (!opened || opened !== chat || current !== hash) return;
       const id = hash.slice('amp-thread/'.length);
       chat.show(id, rows.get(id));
       navigation();
@@ -100,24 +116,41 @@ export function listThreads({ signal, threads, view, base, signIn }) {
   // arrives. A failed export can make a question stale, never answer it.
   function updateState(id, data) {
     if (!data.state || (scope !== undefined && data.scope !== scope)) return;
-    const { state, attention, observedAt, news: said, done, turn } = data;
+    const { state, attention, observedAt, news: said, done, turn, finishId } = data;
+    const detail = { state, attention, observedAt, news: said, done, turn, finishId };
     const row = rows.get(id);
     if (row?.observedAt > observedAt) return;
-    observations.set(id, { account: data.scope, request, state, attention, observedAt, news: said, done, turn });
+    observations.set(id, { account: data.scope, request, ...detail });
     if (row) {
-      const changed = row.state !== state || row.stale || row.news !== said || row.turn !== turn || JSON.stringify(row.attention) !== JSON.stringify(attention);
-      Object.assign(row, { state, attention, observedAt, news: said, done, turn, stale: false });
+      const changed = row.state !== state || row.stale || row.news !== said || row.turn !== turn || row.finishId !== finishId || JSON.stringify(row.attention) !== JSON.stringify(attention);
+      Object.assign(row, detail, { stale: false });
       if (changed) publish();
       else news.update(scope || '', rows);
     }
   }
 
+  // Redraws wait for the hand to lift. Never apply a swipe to a newer reply
+  // or to a different account that took its place during the gesture.
+  const archiveKey = row => scope && !note && row?.finishId && !row.stale
+    ? `${scope}:${row.finishId}` : '';
+
+  async function archive(id, key) {
+    const opened = await getChat();
+    const row = rows.get(id);
+    if (!opened || opened !== chat || !selected()) return;
+    if (!key || archiveKey(row) !== key) {
+      showToast('This thread changed. Check the latest reply in Amp.');
+      return;
+    }
+    opened.archiveThread(id, scope, row.finishId, row.title);
+  }
+
   function publish() {
     news.update(scope || '', rows);
-    const cards = [...rows.values()].map(({ observedAt, ...row }) => row);
+    const cards = [...rows.values()].map(({ observedAt, ...row }) => ({ ...row, archiveKey: archiveKey(row) }));
     const stale = (stalePage || cards.some(row => row.stale)) && cards.some(row => row.attention);
     threads('amp', cards, { openInView: true, source: {
-      label: 'Amp runs', loading: busy || !!signingIn, loadingLabel: signingIn,
+      label: 'Amp runs', archive, loading: busy || !!signingIn, loadingLabel: signingIn,
       error: note, more: nextOffset !== null,
       warning: stale ? 'Amp questions may be out of date.' : '',
       onWaiting(ids) {
@@ -205,7 +238,9 @@ export function listThreads({ signal, threads, view, base, signIn }) {
       const reply = await fetchPage(at);
       if (signal.aborted || id !== request) return;
       if (reply?.unavailable) {
-        clearAccount();
+        // In an isolated copy the very first list can be unavailable.
+        // Leave a direct thread link in place to show its own explanation.
+        if (scope !== undefined) clearAccount();
         threads('amp', []);
         setNote(reply.error);
         busy = false;
@@ -236,7 +271,7 @@ export function listThreads({ signal, threads, view, base, signIn }) {
         if (prior && (prior.observedAt > row.observedAt || (!row.observedAt && prior.request === id)
             || (prior.attention && noCheck))) {
           Object.assign(row, { state: prior.state, attention: prior.attention, observedAt: prior.observedAt,
-            news: prior.news, done: prior.done, turn: prior.turn,
+            news: prior.news, done: prior.done, turn: prior.turn, finishId: prior.finishId,
             stale: noCheck && prior.request !== id });
         } else observations.delete(row.id);
         updated.set(row.id, row);

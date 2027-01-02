@@ -10,6 +10,7 @@
   flex: 1; min-width: 0; min-height: 0; background: var(--bg); color: var(--text);
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
+.run-qa > [role=status] { grid-column: 1 / -1; padding: 24px; }
 .run-qa :is(h2,h3,figure,dl,dd) { margin: 0; }
 .run-qa :is(h2,h3,b,strong) { color: var(--heading); font-weight: 600; }
 .run-qa button:where(:not(.qa-home-tool, .talk *)) {

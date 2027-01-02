@@ -3,8 +3,8 @@
 Feedback recording owns this connection directly: no separate plugin and no
 Claude Code session runs. Orc registers dynamically with Wispr Flow's OAuth
 server (RFC 7591 + PKCE S256), keeps secrets in macOS Keychain under a
-config-scoped prefix, syncs lightweight meeting and Scratchpad note titles on
-demand, and fetches full transcripts lazily into local feedback sessions.
+config-scoped prefix, lists recent meeting and Scratchpad note titles when asked,
+and saves the ones the user imports as local feedback sessions.
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ REAL_CONFIG_DIR = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".orc")
 STATE_FILE = "wispr.json"
 CLIENT_INFO = {"name": "orc", "title": "Orc", "version": "1.0"}
 CALL_TIMEOUT = 30.0
-INDEX_TTL = 300.0
 MAX_ITEMS_PER_KIND = 25
 MAX_TITLE = 80
 LINE_LIMIT = 4000
@@ -535,7 +534,6 @@ class WisprLink:
         self.clock = clock
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
-        self._sync_lock = threading.Lock()
         self._auth_generation = 0
         self._secrets: dict[str, str | None] = {}
         self._pending: dict[str, dict] = {}
@@ -597,8 +595,6 @@ class WisprLink:
         self._auth_generation += 1
         meta.pop("signIn", None)
         meta.pop("index", None)
-        meta.pop("lastSyncAt", None)
-        meta.pop("lastSyncEpoch", None)
         self._set_secret("access", None)
         self._set_secret("refresh", None)
         self._set_secret("client-secret", None)
@@ -613,13 +609,6 @@ class WisprLink:
             and sign_in.get("mcpUrl") == self.mcp_url
             and (self._secret("access") or self._secret("refresh"))
         )
-
-    def _sync_due_unlocked(self, meta: dict, *, allow_network: bool = True) -> bool:
-        if not allow_network or not self._connected_unlocked(meta):
-            return False
-        last_epoch = meta.get("lastSyncEpoch")
-        now = self.clock()
-        return not (isinstance(last_epoch, (int, float)) and (now - float(last_epoch)) < INDEX_TTL)
 
     def connected(self) -> bool:
         with self._lock:
@@ -637,36 +626,21 @@ class WisprLink:
         with self._lock:
             meta = self._meta()
             sign_in = meta.get("signIn") if isinstance(meta.get("signIn"), dict) else None
-            hidden = meta.get("hidden") if isinstance(meta.get("hidden"), dict) else {}
             is_connected = self._connected_unlocked(meta)
-            syncing = self._sync_lock.locked()
             return {
                 "connected": is_connected,
                 "signedInAt": (sign_in or {}).get("at") if is_connected else None,
-                "lastSyncAt": meta.get("lastSyncAt") if is_connected else None,
-                "syncing": syncing,
-                "syncDue": self._sync_due_unlocked(meta, allow_network=allow_network) and not syncing,
                 "notice": meta.get("notice"),
-                "error": meta.get("lastError") if is_connected else None,
-                "hiddenCount": len(hidden),
                 "canManage": bool(can_manage),
                 "allowNetwork": bool(allow_network),
                 "redirectUri": redirect_uri,
             }
 
     def hidden_keys(self) -> set[str]:
+        """Items the user hid when Orc listed every meeting. Importing one shows it again."""
         with self._lock:
             hidden = self._meta().get("hidden")
             return set(hidden.keys()) if isinstance(hidden, dict) else set()
-
-    def hidden_items(self) -> list[dict]:
-        with self._lock:
-            hidden = self._meta().get("hidden")
-            if not isinstance(hidden, dict):
-                return []
-            rows = [dict(v) for v in hidden.values() if isinstance(v, dict) and isinstance(v.get("key"), str)]
-            rows.sort(key=lambda item: (item.get("startedAt") or "", item.get("hiddenAt") or ""), reverse=True)
-            return rows
 
     # -- OAuth --
 
@@ -749,7 +723,6 @@ class WisprLink:
             meta = self._meta()
             self._forget_tokens(meta)
             meta.pop("notice", None)
-            meta.pop("lastError", None)
             self._write(meta)
 
     def _save_tokens(self, meta: dict, discovery: dict, client: dict, mcp_url: str, tokens: dict, *, fresh: bool = False) -> None:
@@ -769,10 +742,6 @@ class WisprLink:
             "at": _utc_now(self.clock()) if fresh else previous.get("at"),
         }
         meta.pop("notice", None)
-        meta.pop("lastError", None)
-        if fresh:
-            meta.pop("lastSyncAt", None)
-            meta.pop("lastSyncEpoch", None)
         self._write(meta)
         self._drop_connection()
 
@@ -913,7 +882,7 @@ class WisprLink:
     def _call_tool(self, name: str, arguments: dict):
         return self._request("tools/call", {"name": name, "arguments": arguments})
 
-    # -- Index sync, hiding & lazy session materialization --
+    # -- Listing recent items & importing them --
 
     def _meetings(self, tools, *, for_matching=False):
         names = ("list_meetings", "search_meetings", "list_recent_meetings")
@@ -995,171 +964,72 @@ class WisprLink:
             return []
         return _matching_passages(transcript, detail["lines"])
 
-    def sync_index(self, *, force: bool = False, allow_network: bool = True) -> list[dict]:
-        """Refresh lightweight titles and timestamps for meetings and Scratchpad notes."""
+    def list_items(self) -> list[dict]:
+        """Read recent meeting and Scratchpad note titles, newest first, for the import picker."""
         with self._lock:
             meta = self._meta()
             if not self._connected_unlocked(meta):
-                return []
-            cached = meta.get("index") if isinstance(meta.get("index"), list) else []
-            if not allow_network:
-                return list(cached)
-            if not force and not self._sync_due_unlocked(meta, allow_network=True):
-                return list(cached)
+                raise NotSignedIn()
+            generation = self._auth_generation
+            signed_in_at = (meta.get("signIn") or {}).get("at")
 
-        # Deduplicate simultaneous automatic refreshes without blocking callers.
-        if not self._sync_lock.acquire(blocking=force):
-            with self._lock:
-                meta = self._meta()
-                if not self._connected_unlocked(meta):
-                    return []
-                cached = meta.get("index") if isinstance(meta.get("index"), list) else []
-                return list(cached)
+        tools = self.tools()
+        items = self._meetings(tools)
+        note_tool = _pick_tool(
+            tools,
+            ("list_scratchpad_notes", "search_scratchpad_notes", "list_notes", "search_notes"),
+            ("scratchpad",),
+        )
+        if note_tool is not None and "get" not in note_tool["name"].lower():
+            res = self._call_tool(note_tool["name"], _build_list_args(note_tool))
+            items.extend(parse_index_items(res, "note"))
 
-        try:
-            with self._lock:
-                meta = self._meta()
-                if not self._connected_unlocked(meta):
-                    return []
-                cached = meta.get("index") if isinstance(meta.get("index"), list) else []
-                if not force and not self._sync_due_unlocked(meta, allow_network=True):
-                    return list(cached)
-                generation = self._auth_generation
-                signed_in_at = (meta.get("signIn") or {}).get("at")
-            try:
-                tools = self.tools()
-                items = self._meetings(tools)
-
-                note_tool = _pick_tool(
-                    tools,
-                    ("list_scratchpad_notes", "search_scratchpad_notes", "list_notes", "search_notes"),
-                    ("scratchpad",),
-                )
-                if note_tool is not None and "get" not in note_tool["name"].lower():
-                    res = self._call_tool(note_tool["name"], _build_list_args(note_tool))
-                    items.extend(parse_index_items(res, "note"))
-                elif "search_scratchpad_notes" in tools:
-                    res = self._call_tool("search_scratchpad_notes", _build_list_args(tools["search_scratchpad_notes"]))
-                    items.extend(parse_index_items(res, "note"))
-
-                items.sort(key=lambda item: (item.get("startedAt") or "", item["key"]), reverse=True)
-                sync_at = _utc_now(self.clock())
-                with self._lock:
-                    meta = self._meta()
-                    if (self._auth_generation != generation or not self._connected_unlocked(meta)
-                            or (meta.get("signIn") or {}).get("at") != signed_in_at):
-                        return []
-                    meta["index"] = items
-                    meta["lastSyncAt"] = sync_at
-                    meta["lastSyncEpoch"] = self.clock()
-                    meta.pop("lastError", None)
-                    self._write(meta)
-                return items
-            except WisprError as exc:
-                with self._lock:
-                    meta = self._meta()
-                    stale_auth = (
-                        self._auth_generation != generation
-                        or not self._connected_unlocked(meta)
-                        or (meta.get("signIn") or {}).get("at") != signed_in_at
-                    )
-                    if not stale_auth:
-                        meta["lastError"] = str(exc)
-                        self._write(meta)
-                if force:
-                    raise
-                return [] if stale_auth else list(cached)
-        finally:
-            self._sync_lock.release()
-
-    def visible_index_items(self, existing_session_ids: set[str]) -> list[dict]:
-        """Cached lightweight items that are not hidden and not yet saved locally."""
-        with self._lock:
-            if not self.connected():
-                return []
-            meta = self._meta()
-            index = meta.get("index") if isinstance(meta.get("index"), list) else []
-            hidden = meta.get("hidden") if isinstance(meta.get("hidden"), dict) else {}
-            session_map = meta.get("sessionMap") if isinstance(meta.get("sessionMap"), dict) else {}
-            visible = []
-            for entry in index:
-                if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
-                    continue
-                key = entry["key"]
-                if key in hidden:
-                    continue
-                mapped = session_map.get(key)
-                if isinstance(mapped, str) and mapped in existing_session_ids:
-                    continue
-                visible.append(entry)
-            return visible
-
-    def set_hidden(self, key: str, hidden: bool) -> None:
-        if not WISPR_KEY_RE.fullmatch(key or ""):
-            raise WisprError("Invalid Wispr Flow item key.")
         with self._lock:
             meta = self._meta()
-            hidden_map = dict(meta.get("hidden") or {})
-            if hidden:
-                if key not in hidden_map:
-                    index = meta.get("index") if isinstance(meta.get("index"), list) else []
-                    found = next((row for row in index if isinstance(row, dict) and row.get("key") == key), None)
-                    hidden_map[key] = {
-                        "key": key,
-                        "externalId": (found or {}).get("externalId") or "",
-                        "kind": (found or {}).get("kind") or "meeting",
-                        "title": (found or {}).get("title") or "Wispr Flow item",
-                        "startedAt": (found or {}).get("startedAt") or "",
-                        "hiddenAt": _utc_now(self.clock()),
-                    }
-            else:
-                hidden_map.pop(key, None)
-            meta["hidden"] = hidden_map
+            if (self._auth_generation != generation or not self._connected_unlocked(meta)
+                    or (meta.get("signIn") or {}).get("at") != signed_in_at):
+                raise NotSignedIn()
+            # Hidden items stay listed after they age out, as importing is the only way to show them again.
+            listed = {item["key"] for item in items}
+            saved = meta.get("sessionMap") or {}
+            items.extend(row for key, row in (meta.get("hidden") or {}).items()
+                         if key not in listed and (row.get("externalId") or key in saved))
+            items.sort(key=lambda item: (item.get("startedAt") or "", item["key"]), reverse=True)
+            # Importing looks an item up here by its key.
+            meta["index"] = items
             self._write(meta)
+        return items
 
-    def remember_hidden_metadata(self, key: str, *, kind: str, title: str, started_at: str | None) -> None:
-        """Ensure an already-materialized local Wispr session keeps its title when hidden."""
+    def saved_id(self, key: str, sessions_dir: Path) -> str | None:
+        """The local session an item was imported into, while that session still exists."""
+        with self._lock:
+            session_map = self._meta().get("sessionMap")
+        session_id = session_map.get(key) if isinstance(session_map, dict) else None
+        if isinstance(session_id, str) and (sessions_dir / session_id / "session.json").is_file():
+            return session_id
+        return None
+
+    def _unhide(self, key: str) -> None:
         with self._lock:
             meta = self._meta()
-            hidden_map = dict(meta.get("hidden") or {})
-            if key in hidden_map:
-                entry = dict(hidden_map[key])
-                if not entry.get("title") or entry.get("title") == "Wispr Flow item":
-                    entry["title"] = title
-                if not entry.get("startedAt") and started_at:
-                    entry["startedAt"] = started_at
-                entry["kind"] = kind
-                hidden_map[key] = entry
-                meta["hidden"] = hidden_map
+            hidden = meta.get("hidden")
+            if isinstance(hidden, dict) and hidden.pop(key, None) is not None:
                 self._write(meta)
 
-    def restore_all(self) -> None:
-        with self._lock:
-            meta = self._meta()
-            meta["hidden"] = {}
-            self._write(meta)
-
-    def materialize_item(self, key: str, sessions_dir: Path, *, allow_network: bool = True) -> str:
-        """Fetch full transcript/note text on demand and store as a local feedback session."""
-        if not WISPR_KEY_RE.fullmatch(key or ""):
-            raise WisprError("No such Wispr Flow item.")
-        with self._lock:
-            meta = self._meta()
-            session_map = dict(meta.get("sessionMap") or {})
-            existing_id = session_map.get(key)
-            if isinstance(existing_id, str) and (sessions_dir / existing_id / "session.json").is_file():
-                return existing_id
-            index = meta.get("index") if isinstance(meta.get("index"), list) else []
-            hidden = meta.get("hidden") if isinstance(meta.get("hidden"), dict) else {}
-            entry = next((row for row in index if isinstance(row, dict) and row.get("key") == key), None)
-            if entry is None and isinstance(hidden.get(key), dict) and hidden[key].get("externalId"):
-                entry = hidden[key]
-        if entry is None:
-            raise WisprError("That Wispr Flow item is no longer in your recent list. Refresh Wispr Flow to check again.")
-        if not allow_network:
-            raise WisprError("Connect to the network in Orc to load this item from Wispr Flow.")
+    def import_item(self, key: str, sessions_dir: Path) -> str:
+        """Fetch an item's full text and save it as a local feedback session, once."""
+        existing_id = self.saved_id(key, sessions_dir)
+        if existing_id:
+            self._unhide(key)
+            return existing_id
         if not self.connected():
             raise NotSignedIn()
+        with self._lock:
+            index = self._meta().get("index")
+        entry = next((row for row in index if isinstance(row, dict) and row.get("key") == key), None) \
+            if isinstance(index, list) else None
+        if entry is None:
+            raise WisprError("That Wispr Flow item is no longer in your recent list. Open Import again to check.")
 
         kind = "note" if entry.get("kind") == "note" else "meeting"
         parsed = self._read_item(self.tools(), entry, kind)
@@ -1202,4 +1072,5 @@ class WisprLink:
             session_map[key] = session_id
             meta["sessionMap"] = session_map
             self._write(meta)
+        self._unhide(key)
         return session_id

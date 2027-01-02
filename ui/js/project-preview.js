@@ -4,9 +4,9 @@ import { stripFrontMatter } from './markdown-render.js';
 import { searchPreviewFooterHtml } from './settings-search.js';
 import { outsideMarkdownHtml } from './user-markdown.js';
 
-// Keep a few rendered articles for backtracking within one open switcher.
+// Keep a few rendered articles across switcher opens.
 // The same checkout can have different actions, labels and destinations.
-const MAX_PREVIEWS = 4;
+const MAX_PREVIEWS = 12;
 
 function framePreview(preview, { icon = '', label, description, action }, article) {
   preview.innerHTML = `
@@ -24,18 +24,20 @@ function framePreview(preview, { icon = '', label, description, action }, articl
 // Skip rows crossed in passing, while keeping the label and action
 // immediately available. `load` fills the article unless it was cancelled.
 function fillPreview(article, load) {
-  article.className = 'cmdk-project-content';
-  article.setAttribute('aria-busy', 'true');
-  article.textContent = 'Loading preview…';
+  if (article) {
+    article.className = 'cmdk-project-content';
+    article.setAttribute('aria-busy', 'true');
+    article.textContent = 'Loading preview…';
+  }
   const controller = new AbortController();
   const { signal } = controller;
   const timer = setTimeout(async () => {
     try {
       await load(signal);
     } catch {
-      if (!signal.aborted) article.textContent = 'Preview unavailable.';
+      if (article && !signal.aborted) article.textContent = 'Preview unavailable.';
     } finally {
-      article.removeAttribute('aria-busy');
+      article?.removeAttribute('aria-busy');
     }
   }, 40);
   return () => { clearTimeout(timer); controller.abort(); };
@@ -58,7 +60,7 @@ export function showRunPicture(preview, row, action) {
   });
 }
 
-export function showProjectPreview(preview, row, action, recent) {
+export function showProjectPreview(preview, row, action, recent, generation) {
   const cached = recent.get(row.path);
   const article = cached?.article || document.createElement('article');
   const tag = framePreview(preview, {
@@ -71,32 +73,44 @@ export function showProjectPreview(preview, row, action, recent) {
     if (cached.shot) cached.shot.alt = `Screenshot of ${row.label}`;
     tag.textContent = cached.kind;
     tag.hidden = !cached.kind;
-    return () => {};
+    if (cached.generation === generation) return () => {};
   }
 
-  // A preview can search a checkout.
-  return fillPreview(article, async signal => {
-    const response = await fetch('/api/project-preview?' + new URLSearchParams({ project: row.path }), { signal });
+  // A kept article stays untouched while we check for local edits.
+  return fillPreview(cached ? null : article, async signal => {
+    const headers = cached?.etag ? { 'If-None-Match': cached.etag } : {};
+    const response = await fetch('/api/project-preview?' + new URLSearchParams({ project: row.path }), {
+      signal, headers, cache: 'no-store',
+    });
+    if (response.status === 304 && cached) {
+      cached.generation = generation;
+      return;
+    }
     if (!response.ok) throw new Error();
     const { readme, image } = await response.json();
     if (signal.aborted) return;
     const shot = await productShot(image, row.label);
     if (signal.aborted) return;
+    const next = document.createElement('article');
+    next.className = 'cmdk-project-content';
+    let kind = '';
     if (shot) {
-      tag.textContent = 'Screenshot';
-      article.replaceChildren(shot);
+      kind = 'Screenshot';
+      next.append(shot);
     } else {
       const text = stripFrontMatter(readme || '').trim();
-      article.innerHTML = outsideMarkdownHtml(text, { preview: true }) ?? esc(text);
-      if (article.textContent.trim()) {
-        tag.textContent = 'README';
-        article.classList.add('md');
+      next.innerHTML = outsideMarkdownHtml(text, { preview: true }) ?? esc(text);
+      if (next.textContent.trim()) {
+        kind = 'README';
+        next.classList.add('md');
       } else {
-        article.textContent = 'No README or screenshot in this project.';
+        next.textContent = 'No README or screenshot in this project.';
       }
     }
-    tag.hidden = !tag.textContent;
-    recent.set(row.path, { article, shot, kind: tag.textContent });
+    article.replaceWith(next);
+    tag.textContent = kind;
+    tag.hidden = !kind;
+    recent.set(row.path, { article: next, shot, kind, generation, etag: response.headers.get('ETag') });
     if (recent.size > MAX_PREVIEWS) recent.delete(recent.keys().next().value);
   });
 }

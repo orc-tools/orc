@@ -4,6 +4,7 @@
 // scene immediately. Reduce animations, or the system's reduced motion, holds
 // them off whatever the switch says, even for previews. The theme's scene
 // module draws the cast; Basics, which has none, draws its word and accent.
+import { PHONE_MEDIA } from './layout-media.js';
 import { onReducedMotionChange, reducedMotion } from './motion.js';
 import { claimScene, playingScene, releaseScene, restoreScroll, sceneLeft, staticBodyChild, stillCopies } from './page-scene.js';
 import { SCENES, sceneSpec, seamOutline, sendOffWord } from './scene-poses.js';
@@ -101,6 +102,10 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
     for (const [key, value] of [['bg', look.background], ['ink', look.ink], ['glow', look.glow], ['flash', look.flash], ['flash-glow', look.flashGlow]]) {
       layer.style.setProperty(`--orc-scene-${key}`, value);
     }
+    // On tall phones the cast scales with the width. Keep Merging just above
+    // it, leaving the original headroom for captions that can wrap.
+    const wordTop = name === 'yeet' && !queued && !word && matchMedia(PHONE_MEDIA).matches
+      ? 'max(9%, 50% - 55vw)' : '9%';
     layer.innerHTML = `<style>
       body > #run-sidebar { z-index:var(--z-sidebar); }
       .orc-yeet-scene { position:fixed; inset:0; z-index:calc(var(--z-sidebar-backdrop) - 1); overflow:hidden; pointer-events:none;
@@ -110,7 +115,7 @@ function send(name, { theme, queued = false, word, title: customTitle, force = f
       .orc-yeet-paper { position:absolute; inset:0; z-index:2; overflow:hidden; pointer-events:none;
         background:var(--bg,#191d20); transform-origin:50% 50%; will-change:transform,opacity; }
       .orc-yeet-copy { width:100%; height:100%; box-sizing:border-box; }
-      .orc-yeet-word { position:absolute; z-index:4; top:9%; left:0; width:100%; text-align:center;
+      .orc-yeet-word { position:absolute; z-index:4; top:${wordTop}; left:0; width:100%; text-align:center;
         color:var(--orc-scene-ink); font:900 clamp(52px,12vw,160px)/.9 ui-rounded,system-ui,sans-serif;
         letter-spacing:-.08em; word-spacing:.22em;
         text-shadow:var(--orc-scene-glow);

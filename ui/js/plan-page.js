@@ -1123,6 +1123,7 @@ function planFinish(view, planRun) {
   view.computer.paint();
   markMockupLinks(root.querySelectorAll('[data-plan-section="mockup"] a[href]'), 'mockups');
   root.querySelectorAll('.plan-doc, .plan-lede').forEach(node => resolveRelativeUrls(node, planRun.id, PLAN_SOURCE));
+  root.querySelectorAll(':is(.plan-doc, .plan-lede) img:not([width])').forEach(sizePicture);
   root.querySelectorAll('.plan-doc a[href^="#plan-folder-"], .plan-lede a[href^="#plan-folder-"]').forEach(link => {
     const path = view.folderLinks?.get(link.getAttribute('href'));
     if (!path) return;
@@ -1545,6 +1546,25 @@ const PLAN_CACHE_MAX = 12;
 const planCache = new Map();
 let activePlanPrefetch = null;
 
+// A picture pushes the rest of the plan down when it arrives. So a plan waits a
+// moment for the size of each one, then is drawn with room for it.
+const PICTURES_MS = 400;
+const pictureSizes = new Map();   // Address -> { width, height }
+const sizePicture = image => Object.assign(image, pictureSizes.get(image.getAttribute('src')));
+
+// Null when every size is known, so a plan opened again is drawn at once.
+function measurePictures(html, planId) {
+  const unknown = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('img[src]')]
+    .map(image => artifactUrl(image.getAttribute('src'), planId, PLAN_SOURCE)).filter(src => !pictureSizes.has(src));
+  if (!unknown.length) return null;
+  const measured = unknown.map(src => {
+    const picture = Object.assign(new Image(), { src });
+    const keep = () => pictureSizes.set(src, picture.naturalWidth ? { width: picture.naturalWidth, height: picture.naturalHeight } : null);
+    return picture.decode().then(keep, keep);
+  });
+  return Promise.race([Promise.all(measured), new Promise(done => setTimeout(done, PICTURES_MS))]);
+}
+
 function rememberPlanCache(planId, entry) {
   planCache.delete(planId);
   planCache.set(planId, entry);
@@ -1799,39 +1819,39 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     if (!force) emptyRetries = 0;
     clearRetry();
     view.sourceKey = key;
-    const nextMedia = mediaSignature(run);
-    if (!force) {
-      const cached = planCache.get(run.id);
-      if (cached && cached.sourceKey === key && cached.mediaSig === nextMedia) {
-        rememberPlanCache(run.id, cached);
-        view.source = cached.source;
-        view.mediaSig = cached.mediaSig;
-        view.model = cached.model;
-        root.innerHTML = planHtml(view, view.planRun);
-        setSizes();
-        planFinish(view, view.planRun);
-        refreshShareArtifact(view);
-        onPainted?.();
-        return;
-      }
-    }
     const turn = ++view.loading;
-    if (!view.model) root.innerHTML = loadingSceneHtml('plan', 'Loading plan…');
-    root.setAttribute('aria-busy', 'true');
-    if (!force && activePlanPrefetch?.runId === run.id && activePlanPrefetch?.sourceKey === key) {
-      const prefetched = await activePlanPrefetch.promise;
-      if (prefetched) text = prefetched.source;
-    }
-    if (text === null) {
-      text = await fetch(fileUrl(run.id, PLAN_SOURCE), { cache: 'no-store' })
-        .then(response => (response.ok ? response.text() : null)).catch(() => null);
+    const waiting = () => {
+      if (!view.model && !root.hasAttribute('aria-busy')) root.innerHTML = loadingSceneHtml('plan', 'Loading plan…');
+      root.setAttribute('aria-busy', 'true');
+    };
+    const cached = force ? null : planCache.get(run.id);
+    let model = null;
+    if (cached?.sourceKey === key && cached.mediaSig === mediaSignature(run)) {
+      ({ source: text, model } = cached);
+    } else {
+      waiting();
+      if (!force && activePlanPrefetch?.runId === run.id && activePlanPrefetch?.sourceKey === key) {
+        const prefetched = await activePlanPrefetch.promise;
+        if (prefetched) text = prefetched.source;
+      }
+      if (text === null) {
+        text = await fetch(fileUrl(run.id, PLAN_SOURCE), { cache: 'no-store' })
+          .then(response => (response.ok ? response.text() : null)).catch(() => null);
+      }
+      if (text?.trim()) model = (text === view.source && view.model) || planModel(stripFrontMatter(text));
     }
     if (!view.alive || turn !== view.loading) return;
+    const pictures = model && measurePictures(planHtml({ ...view, source: text, model }, view.planRun), run.id);
+    if (pictures) {
+      waiting();
+      await pictures;
+      if (!view.alive || turn !== view.loading) return;
+    }
     root.removeAttribute('aria-busy');
     // An empty body is either a transient mid-write read or a missing source:
     // never wipe a plan already on screen, and retry briefly so a 304 /api/runs
     // poll cannot leave the update dropped.
-    if (text === null || !text.trim()) {
+    if (!model) {
       view.sourceKey = '';
       if (!view.model) root.innerHTML = '<p class="plan-loading" role="status">Couldn\'t load the plan.</p><orc-button variant="ghost" size="compact" data-plan-retry>Try again</orc-button>';
       if (text !== null && emptyRetries < MAX_EMPTY_RETRIES) {
@@ -1847,9 +1867,9 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
     // open disclosure, focused control, or half-written paragraph note.
     const updateMedia = text === view.source && view.model && root.querySelector('.plan-wide');
     view.mediaSig = latestMedia;
-    if (text !== view.source || !view.model) view.model = planModel(stripFrontMatter(text));
+    view.model = model;
     view.source = text;
-    rememberPlanCache(run.id, { sourceKey: key, source: text, mediaSig: latestMedia, model: view.model });
+    rememberPlanCache(run.id, { sourceKey: key, source: text, mediaSig: latestMedia, model });
     if (updateMedia) {
       root.querySelectorAll(':is(.plan-doc, .plan-lede) :is(img, video, source, a)').forEach(node => {
         if (node.closest('.plan-note-form')) return;
@@ -1857,7 +1877,9 @@ export function planMount(root, { planRun, viewer, layout, scroller, onPainted }
         const url = node.getAttribute(attr);
         if (!url?.startsWith('/runs/')) return;
         const next = artifactUrl(url.replace(/\?v=[a-z0-9.-]+$/, ''), run.id, PLAN_SOURCE);
-        if (next !== url) node.setAttribute(attr, next);
+        if (next === url) return;
+        node.setAttribute(attr, next);
+        if (pictureSizes.get(url)) sizePicture(node);
       });
       return;
     }

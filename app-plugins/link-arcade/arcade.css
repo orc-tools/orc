@@ -84,7 +84,8 @@
 .la-wall:not(.la-sequence) .la-card { grid-row-end: span 120; }
 .la-card { position: relative; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 .la-card:has(.la-open:hover) { border-color: color-mix(in srgb, var(--heading) 46%, var(--border)); }
-.la-card:has([aria-pressed=true]), .la-card.la-target { outline: 2px solid var(--accent); outline-offset: 1px; }
+.la-card:has([aria-pressed=true]), .la-card.sortable-ghost { outline: 2px solid var(--accent); outline-offset: 1px; }
+.la-card.sortable-ghost .la-still { opacity: .45; }
 #link-arcade-view .la-open { display: block; text-align: left; width: 100%; min-width: 0; border-radius: 10px; overflow: hidden; overflow-wrap: anywhere; }
 .la-still { position: relative; display: grid; place-items: center; min-height: 90px; background: var(--code); }
 .la-still img { display: block; width: 100%; max-height: 320px; object-fit: cover; }
@@ -151,7 +152,7 @@
 .la-sequence { grid-auto-rows: auto; grid-template-columns: repeat(auto-fill, minmax(min(100%, 264px), 1fr)); row-gap: 16px; align-items: stretch; }
 .la-sequence .la-still { aspect-ratio: 16 / 9; }
 .la-sequence .la-still img { position: absolute; height: 100%; max-height: none; }
-.la-sequence .la-index { top: 10px; left: 10px; padding: 4px 7px; }
+.la-sequence .la-index { top: 10px; left: 10px; padding: 4px 7px; touch-action: none; }
 .la-sequence .la-index:first-child { position: static; margin: 12px 0 0 14px; color: var(--accent-text); background: var(--chip); }
 .la-sequence .la-index:first-child + .la-desc { padding-top: 10px; }
 #link-arcade-view .la-sequence .la-open { cursor: grab; }

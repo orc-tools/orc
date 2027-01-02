@@ -1,19 +1,42 @@
 import { defineFunMode } from '/js/fun-modes.js';
 import { reducedMotion } from '/js/motion.js';
+import { animateLake, lakeSpeed } from './lake.js';
 
-// Each print has a matching sheet of brushstrokes. A cel takes a rectangle
-// from that 1600 × 1024 sheet and places it on the 1536 × 1024 print. Only
-// the birds use extra resolution so their thin wings stay sharp in flight.
-function railway(piece) {
-  const landscape = piece('alpenglow-landscape');
-  const breeze = piece('alpenglow-breeze');
-  const cel = (name, [u, v, w, h, density = 1], x, y, seconds, phase = 0) => piece('alpenglow-cel alpenglow-' + name, {
+// Place a crop from either the print or its sheet of brushstrokes on the
+// 1536 × 1024 landscape. Only the birds use extra resolution in the sheet.
+function cutouts(piece, sheetWidth) {
+  return (name, [u, v, w, h, density = 1], x, y, seconds, phase = 0) => piece('alpenglow-cel alpenglow-' + name, {
     left: x / 1536 * 100 + '%', top: y / 1024 * 100 + '%',
     width: w / density / 1536 * 100 + '%', height: h / density / 1024 * 100 + '%',
-    'background-size': `${1600 / w * 100}% ${1024 / h * 100}%`,
-    'background-position': `${u / (1600 - w) * 100}% ${v / (1024 - h) * 100}%`,
+    'background-size': `${sheetWidth / w * 100}% ${1024 / h * 100}%`,
+    'background-position': `${u / (sheetWidth - w) * 100}% ${v / (1024 - h) * 100}%`,
     ...seconds && { 'animation-duration': seconds + 's', 'animation-delay': -phase + 's' },
   });
+}
+
+function paintedLake(breeze, cel, print) {
+  // Bend the painted reflections in wider, slower ripples towards the
+  // foreground. Start each crop clear of the shore and the near firs.
+  const rows = [838, 844, 851, 859, 869, 882, 897, 916, 939, 967, 1000, 1024];
+  for (let i = 0; i < rows.length - 1; i++) {
+    const y = rows[i], h = rows[i + 1] - y;
+    const x = y < 869 ? 328 : y < 916 ? 444 : 520;
+    const reflection = print('reflection', [x, y, 1536 - x, h], x, y, (3.6 + i * .23) / lakeSpeed, (i * 1.17) / lakeSpeed);
+    reflection.style.setProperty('--alpenglow-swell', (.18 + i * .08) + '%');
+
+    // Alternate the sheet's three sets of brushstrokes. The bright tip
+    // of each crest travels through the sun or moon's reflection.
+    const v = 382 + (i % 3) * 210 + (y - 832);
+    const crest = cel('ripple', [324, v, 1252, h], 308, y, (2.6 + i * .16) / lakeSpeed, (i * .71) / lakeSpeed);
+    breeze.append(reflection, crest);
+  }
+}
+
+function railway(piece) {
+  const landscape = piece('alpenglow-landscape');
+  const print = piece('alpenglow-print');
+  const breeze = piece('alpenglow-breeze');
+  const cel = cutouts(piece, 1600);
   // Fill in the sky behind the moving clouds and birds with the same paper
   // grain. With motion off, the untouched print underneath has all its detail.
   const flock = piece('alpenglow-flock');
@@ -43,10 +66,9 @@ function railway(piece) {
     breeze.append(cel('lamp', [1240, 8 + 177 * i, 352, 86], 1160, 655, 14, 4.4 + 7 * i),
       cel('lamp', [1240, 94 + 177 * i, 352, 70], 1160, 741, 10, .2 + 5 * i));
   }
-  for (let i = 0; i < 3; i++) {
-    breeze.append(cel('ripple', [324, 382 + 210 * i, 1252, 192], 308, 832, 4.8, 1.6 * i));
-  }
-  landscape.append(breeze);
+  paintedLake(breeze, cel, cutouts(piece, 1536));
+  print.append(breeze);
+  landscape.append(print);
   // Align the glints with the pinpoints already painted into the night sky.
   for (const [x, y, size] of [[6.41, 12.06, 7], [8.65, 3.81, 5], [13, 26, 7], [18, 5.5, 10], [27, 7, 6],
     [70, 5, 6], [79, 10, 8], [91, 32, 8], [96.94, 11.23, 5], [98.2, 15.2, 7]]) {
@@ -90,6 +112,7 @@ function observationCar(active, _boot, { piece }) {
   scene.setAttribute('aria-hidden', 'true');
   scene.append(landscape);
   home.parentElement.prepend(scene);
+  const stopLake = animateLake(landscape.querySelector('.alpenglow-breeze'));
   const windows = piece('alpenglow-windows');
   windows.setAttribute('aria-hidden', 'true');
   windows.append(piece('alpenglow-window alpenglow-left'), piece('alpenglow-window alpenglow-right'));
@@ -113,7 +136,7 @@ function observationCar(active, _boot, { piece }) {
   const watcher = new MutationObserver(frame);
   watcher.observe(home, { attributeFilter: ['hidden'] });
   watcher.observe(content, { attributeFilter: ['hidden'], childList: true });
-  removeScene = () => { watcher.disconnect(); scene.remove(); windows.remove(); };
+  removeScene = () => { watcher.disconnect(); stopLake(); scene.remove(); windows.remove(); };
 }
 
 export const { activate } = defineFunMode({

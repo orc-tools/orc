@@ -61,7 +61,7 @@ const SOURCE_ROWS = [
 const NATIVE_MODIFIERS = [['ctrl', 'control'], ['alt', 'option'], ['shift', 'shift'], ['meta', 'command']];
 const FALLBACK_ASK_MODELS = [
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', agent: 'claude' },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', agent: 'claude' },
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', agent: 'claude' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', agent: 'claude' },
   { id: 'gpt-6.2-sol', label: 'Sol 6.2', agent: 'codex' },
   { id: 'gpt-6.3-astra', label: 'Astra 6.3', agent: 'codex' },
@@ -135,16 +135,14 @@ let sessionMenuTargetId = null;
 let sessionMenuSignal = null;
 let renameGeneration = 0;
 let wispr = {
-  connected: false, signedInAt: null, lastSyncAt: null, syncing: false,
-  notice: null, error: null, hiddenCount: 0, canManage: true, allowNetwork: true,
+  connected: false, signedInAt: null, notice: null, canManage: true, allowNetwork: true,
 };
 let wisprBusy = false;
 let wisprError = '';
 let wisprMenu = null;
 let wisprWatchToken = 0;
 let wisprAuthGeneration = 0;
-let wisprAutoRefreshPromise = null;
-let wisprAutoRefreshFailed = false;
+let wisprImportToken = 0;
 let loadingSessionId = null;
 let loadingSessionError = '';
 let optionsPromise = null;
@@ -803,7 +801,7 @@ function sessionMenuItems(item) {
       },
       { key: 'copy-transcript', label: 'Copy transcript', disabled: !hasTranscript, sub: !hasTranscript ? 'No transcript' : '' },
       { separator: true },
-      { key: 'hide', label: 'Hide from list', sub: 'Keeps Wispr Flow unchanged' },
+      { key: 'delete', label: 'Delete…', sub: 'Keeps Wispr Flow unchanged', danger: true },
     ];
   }
   return [
@@ -898,7 +896,6 @@ function ensureSessionMenu() {
     else if (key === 'summarize') summarizeFromMenu(item);
     else if (key === 'open') openRecordingInDefaultApp(item);
     else if (key === 'reveal') revealRecordingInFinder(item);
-    else if (key === 'hide') hideWisprItem(item);
     else if (key === 'delete') openDeleteDialog(item, opener);
   });
   bindContextMenu(sessionMenu, closeSessionMenu, { signal: sessionMenuSignal || undefined });
@@ -922,10 +919,10 @@ function openSessionMenu(link, x, y) {
 
 async function summarizeFromMenu(item) {
   if (!item?.id) return;
-  if (viewSession?.id !== item.id && viewSession?.wisprKey !== item.id) {
+  if (viewSession?.id !== item.id) {
     try {
       const loaded = await request(`/sessions/${encodeURIComponent(item.id)}`);
-      applyLoadedSession(item.id, loaded);
+      applyLoadedSession(loaded);
     } catch (failure) {
       showToast(failure.message);
       return;
@@ -1030,11 +1027,11 @@ function openRenameDialog(item, opener = null) {
 
 function openDeleteDialog(item, opener = null) {
   if (!item || item.state === 'recording' || item.state === 'call-stopped' || item.state === 'paused') return;
-  const dialog = ensureDialog('feedback-delete-dialog', 'Delete recording?');
+  const dialog = ensureDialog('feedback-delete-dialog', isWisprItem(item) ? 'Delete import?' : 'Delete recording?');
   const deletingCurrent = viewSession?.id === item.id;
   let deleted = false;
   dialog.innerHTML = `
-    <p class="settings-hint"><strong>${esc(recordingTitle(item))}</strong> will be deleted permanently. This can’t be undone.</p>
+    <p class="settings-hint"><strong>${esc(recordingTitle(item))}</strong> will be deleted ${isWisprItem(item) ? 'from Orc, with any suggested runs. The original stays in Wispr Flow.' : 'permanently. This can’t be undone.'}</p>
     <p class="feedback-error" role="alert" data-feedback-delete-error hidden></p>
     <div slot="footer" class="feedback-dialog-actions">
       <orc-button class="danger" variant="ghost" size="compact" data-feedback-delete-confirm>Delete</orc-button>
@@ -1099,33 +1096,6 @@ function openDeleteDialog(item, opener = null) {
 }
 
 // Recordings list, call speaker labels & voice profiles, Review feedback, and Ask Orc.
-function reconcileSessionsWithView(nextSessions) {
-  if (!Array.isArray(nextSessions)) return nextSessions;
-  if (!viewSession?.id) return nextSessions;
-  const vKey = viewSession.wisprKey;
-  const hasCanonical = nextSessions.some(entry => entry.id === viewSession.id);
-  return nextSessions.map(entry => {
-    if (entry.id === viewSession.id) {
-      return {
-        ...entry,
-        ...(isWisprItem(viewSession) ? { wisprFetched: true } : {}),
-      };
-    }
-    if (!hasCanonical && vKey && entry.wisprKey === vKey) {
-      return {
-        ...entry,
-        id: viewSession.id,
-        title: viewSession.title ?? entry.title,
-        startedAt: viewSession.startedAt ?? entry.startedAt,
-        endedAt: viewSession.endedAt ?? entry.endedAt,
-        wisprKey: vKey,
-        wisprFetched: true,
-      };
-    }
-    return entry;
-  });
-}
-
 function updateDetailTitleInPlace(item) {
   const detail = $('recordings-view')?.querySelector('[data-feedback-detail]');
   if (!detail || !item) return;
@@ -1141,21 +1111,12 @@ function updateDetailTitleInPlace(item) {
   }
 }
 
-function applyLoadedSession(requestedId, loaded) {
+function applyLoadedSession(loaded) {
   viewSession = loaded;
   if (!loaded || !Array.isArray(sessions)) return;
-  const key = loaded.wisprKey || requestedId;
-  let replaced = false;
-  sessions = sessions.map(entry => {
-    if (entry.id === requestedId || entry.id === loaded.id || (key && entry.wisprKey === key)) {
-      replaced = true;
-      return { ...entry, ...loaded, wisprFetched: isWisprItem(loaded) ? true : entry.wisprFetched };
-    }
-    return entry;
-  });
-  if (!replaced && loaded.id) {
-    sessions = [loaded, ...sessions];
-  }
+  sessions = sessions.some(entry => entry.id === loaded.id)
+    ? sessions.map(entry => (entry.id === loaded.id ? { ...entry, ...loaded } : entry))
+    : [loaded, ...sessions];
 }
 
 function renderWisprHeader() {
@@ -1165,7 +1126,9 @@ function renderWisprHeader() {
   if (slot) {
     if (wispr.connected) {
       slot.innerHTML = `<span class="feedback-source-name">${WISPR_MARK_SVG}Wispr Flow<span class="feedback-wispr-dot" aria-hidden="true"></span><span class="sr-only">connected</span></span>
+        <button type="button" class="feedback-link" data-feedback-wispr="import" aria-label="Import from Wispr Flow" aria-haspopup="dialog"${wispr.allowNetwork ? '' : ' disabled title="Wispr Flow is unavailable in this preview."'}>Import…</button>
         <orc-icon-button variant="ghost" size="compact" label="Wispr Flow options" data-feedback-wispr="menu" aria-haspopup="menu" aria-expanded="false">${MORE_ICON}</orc-icon-button>`;
+      slot.querySelector('[data-feedback-wispr="import"]').onclick = () => openWisprImport();
       const menuBtn = slot.querySelector('[data-feedback-wispr="menu"]');
       menuBtn.onpointerdown = () => { menuBtn.dataset.wasOpen = wisprMenu && !wisprMenu.hidden ? '1' : ''; };
       menuBtn.onclick = event => {
@@ -1183,15 +1146,9 @@ function renderWisprHeader() {
       slot.querySelector('[data-feedback-wispr="connect"]').onclick = () => connectWispr();
     }
   }
-  const hiddenBtn = section.querySelector('[data-feedback-show-hidden]');
-  if (hiddenBtn) {
-    const count = Number(wispr.hiddenCount || 0);
-    hiddenBtn.hidden = count <= 0;
-    hiddenBtn.textContent = `Show hidden (${count})`;
-  }
   const noticeLine = section.querySelector('[data-feedback-wispr-error]');
   if (noticeLine) {
-    const message = wisprError || (wispr.notice && !wispr.notice.ok ? wispr.notice.text : '') || wispr.error || '';
+    const message = wisprError || (wispr.notice && !wispr.notice.ok ? wispr.notice.text : '');
     noticeLine.textContent = message;
     noticeLine.hidden = !message;
   }
@@ -1249,7 +1206,6 @@ async function connectWispr() {
         if (res?.wispr) wispr = { ...wispr, ...res.wispr };
         if (wispr.connected) {
           wisprAuthGeneration++;
-          wisprAutoRefreshFailed = false;
           wisprError = '';
           announce('Connected to Wispr Flow.');
           if (viewSession && isAnalyzableRecording(viewSession)) {
@@ -1274,76 +1230,6 @@ async function connectWispr() {
   }
 }
 
-function maybeAutoRefreshWispr(wisprState) {
-  if (!viewActive) return;
-  if (!wisprState?.syncDue || !wisprState.connected || !wisprState.allowNetwork) return;
-  if (wisprState.syncing || wisprBusy || wisprAutoRefreshPromise || wisprAutoRefreshFailed) return;
-  const authGen = wisprAuthGeneration;
-  const startSessionsGen = sessionsGeneration;
-  wispr = { ...wispr, syncing: true };
-  renderWisprHeader();
-  const promise = request('/wispr/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ force: false }),
-  }).then(body => {
-    if (authGen !== wisprAuthGeneration) return;
-    if (body?.wispr) {
-      wispr = { ...wispr, ...body.wispr };
-    } else {
-      wispr = { ...wispr, syncing: false };
-    }
-    if (body?.wispr?.error) {
-      wisprAutoRefreshFailed = true;
-    } else {
-      wisprAutoRefreshFailed = false;
-    }
-    if (viewActive && startSessionsGen === sessionsGeneration && Array.isArray(body?.sessions)) {
-      sessions = reconcileSessionsWithView(body.sessions);
-      renderListPane();
-      renderEmptyDetailHintIfNeeded();
-    } else if (viewActive) {
-      renderWisprHeader();
-    }
-  }).catch(failure => {
-    if (authGen !== wisprAuthGeneration) return;
-    wisprAutoRefreshFailed = true;
-    wispr = { ...wispr, syncing: false };
-    wisprError = failure.message;
-    if (viewActive) renderWisprHeader();
-  }).finally(() => {
-    if (wisprAutoRefreshPromise === promise) wisprAutoRefreshPromise = null;
-  });
-  wisprAutoRefreshPromise = promise;
-}
-
-async function refreshWisprNow() {
-  if (wisprBusy || !wispr.connected) return;
-  wisprBusy = true;
-  wisprError = '';
-  renderWisprHeader();
-  const authGen = wisprAuthGeneration;
-  try {
-    const body = await request('/wispr/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    if (authGen !== wisprAuthGeneration) return;
-    sessionsGeneration++;
-    wisprAutoRefreshFailed = false;
-    if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-    if (Array.isArray(body?.sessions)) sessions = reconcileSessionsWithView(body.sessions);
-    announce('Wispr Flow synced');
-    renderListPane();
-    renderEmptyDetailHintIfNeeded();
-  } catch (failure) {
-    if (authGen !== wisprAuthGeneration) return;
-    wisprError = failure.message;
-    showToast(failure.message);
-    renderWisprHeader();
-  } finally {
-    wisprBusy = false;
-    renderWisprHeader();
-  }
-}
-
 async function disconnectWispr() {
   if (wisprBusy || !wispr.connected) return;
   wisprBusy = true;
@@ -1352,22 +1238,9 @@ async function disconnectWispr() {
   try {
     const body = await request('/wispr/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     wisprAuthGeneration++;
-    sessionsGeneration++;
-    wisprAutoRefreshPromise = null;
-    wisprAutoRefreshFailed = false;
     if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-    if (Array.isArray(body?.sessions)) sessions = reconcileSessionsWithView(body.sessions);
-    const closingCurrent = isWisprItem(viewSession);
-    if (closingCurrent) {
-      viewSession = null;
-      if (location.hash.startsWith(`#${VIEW_HASH}/`)) location.hash = VIEW_HASH;
-    }
     announce('Disconnected from Wispr Flow');
-    if (closingCurrent) renderView();
-    else {
-      renderListPane();
-      renderEmptyDetailHintIfNeeded();
-    }
+    renderEmptyDetailHintIfNeeded();
   } catch (failure) {
     showToast(failure.message);
   } finally {
@@ -1376,116 +1249,95 @@ async function disconnectWispr() {
   }
 }
 
-async function hideWisprItem(item) {
-  const key = item?.wisprKey || item?.id;
-  if (!key) return;
-  try {
-    const body = await request('/wispr/hide', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, hidden: true }),
-    });
-    sessionsGeneration++;
-    if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-    if (Array.isArray(body?.sessions)) sessions = reconcileSessionsWithView(body.sessions);
-    const closingCurrent = Boolean(viewSession && (viewSession.id === item.id || viewSession.wisprKey === key));
-    if (closingCurrent) {
-      viewSession = null;
-      if (location.hash !== `#${VIEW_HASH}`) location.hash = VIEW_HASH;
-    }
-    announce(`Hidden ${recordingTitle(item)}`);
-    if (closingCurrent) renderView();
-    else {
-      renderListPane();
-      renderEmptyDetailHintIfNeeded();
-    }
-  } catch (failure) {
-    showToast(failure.message);
-  }
-}
-
-async function openHiddenWisprDialog(opener = null) {
-  const dialog = ensureDialog('feedback-hidden-dialog', 'Hidden Wispr Flow items');
-  let items = [];
-  let errorText = '';
-  const paint = () => {
-    dialog.innerHTML = `
-      <p class="settings-hint">Hidden items stay in Wispr Flow and only leave your Recordings list.</p>
-      ${errorText ? `<p class="feedback-error" role="alert">${esc(errorText)}</p>` : ''}
-      ${items.length ? `<ul class="feedback-hidden-list">${items.map(row => {
-        const started = Date.parse(row.startedAt || '');
-        const when = Number.isFinite(started) ? new Date(started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
-        const kind = row.kind === 'note' ? 'Wispr note' : 'Wispr meeting';
-        return `<li class="feedback-hidden-row">
-          <div class="feedback-hidden-meta">
-            <span class="feedback-hidden-title">${esc(row.title || 'Wispr Flow item')}</span>
-            <span class="feedback-session-meta">${esc([when, kind].filter(Boolean).join(' · '))}</span>
-          </div>
-          <orc-button variant="secondary" size="compact" data-wispr-restore="${esc(row.key)}">Restore</orc-button>
-        </li>`;
-      }).join('')}</ul>` : '<p class="settings-hint">No hidden Wispr Flow items.</p>'}
-      <div slot="footer" class="feedback-dialog-actions">
-        ${items.length ? '<orc-button variant="ghost" size="compact" data-wispr-restore-all>Restore all</orc-button>' : ''}
-        <orc-button variant="primary" size="compact" data-wispr-hidden-close>Done</orc-button>
-      </div>`;
-    dialog.querySelector('[data-wispr-hidden-close]').onclick = () => dialog.close();
-    dialog.querySelector('[data-wispr-restore-all]')?.addEventListener('click', async () => {
-      try {
-        const body = await request('/wispr/hide', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ restoreAll: true }),
-        });
-        sessionsGeneration++;
-        if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-        if (Array.isArray(body?.sessions)) sessions = reconcileSessionsWithView(body.sessions);
-        items = body?.hiddenItems || [];
-        announce('Restored all hidden Wispr Flow items');
-        renderListPane();
-        renderEmptyDetailHintIfNeeded();
-        dialog.close();
-      } catch (failure) {
-        errorText = failure.message;
-        paint();
-      }
-    });
-    dialog.querySelectorAll('[data-wispr-restore]').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const key = btn.dataset.wisprRestore;
-        try {
-          const body = await request('/wispr/hide', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key, hidden: false }),
-          });
-          sessionsGeneration++;
-          if (body?.wispr) wispr = { ...wispr, ...body.wispr };
-          if (Array.isArray(body?.sessions)) sessions = reconcileSessionsWithView(body.sessions);
-          items = body?.hiddenItems || items.filter(row => row.key !== key);
-          announce('Item restored');
-          renderListPane();
-          renderEmptyDetailHintIfNeeded();
-          paint();
-        } catch (failure) {
-          errorText = failure.message;
-          paint();
-        }
-      });
-    });
+// Picks recent meetings and notes to save as recordings. Orc reads the titles
+// only while this is open.
+async function openWisprImport() {
+  const dialog = ensureDialog('feedback-import-dialog', 'Import from Wispr Flow');
+  const token = ++wisprImportToken;
+  let opened = false;
+  dialog.innerHTML = `
+    <p class="settings-hint">Pick recent meetings and Scratchpad notes to add to your recordings.</p>
+    <p class="feedback-error" role="alert" data-wispr-import-error hidden></p>
+    <div data-wispr-import-body><p class="settings-hint is-waiting" role="status">Loading from Wispr Flow…</p></div>
+    <div slot="footer" class="feedback-dialog-actions">
+      <orc-button variant="primary" size="compact" data-wispr-import-close>Done</orc-button>
+    </div>`;
+  const body = dialog.querySelector('[data-wispr-import-body]');
+  const errorLine = dialog.querySelector('[data-wispr-import-error]');
+  const showError = message => {
+    errorLine.textContent = message;
+    errorLine.hidden = !message;
   };
+  dialog.querySelector('[data-wispr-import-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
-    if (opener?.isConnected) opener.focus();
+    if (!opened) $('recordings-view')?.querySelector('[data-feedback-wispr="import"]')?.focus();
   }, { once: true });
-  paint();
   dialog.show();
+  let items;
   try {
-    const res = await request('/wispr/hidden');
-    if (res?.wispr) wispr = { ...wispr, ...res.wispr };
-    items = Array.isArray(res?.items) ? res.items : [];
+    items = (await request('/wispr/items')).items;
   } catch (failure) {
-    errorText = failure.message;
+    if (token !== wisprImportToken) return;
+    body.replaceChildren();
+    showError(failure.message);
+    // The sign-in may have run out, which puts Connect back on the page.
+    loadSessions();
+    return;
   }
-  if (dialog.open) paint();
+  if (token !== wisprImportToken) return;
+  if (!items.length) {
+    body.innerHTML = '<p class="settings-hint">No recent meetings or notes in Wispr Flow.</p>';
+    return;
+  }
+  body.innerHTML = `
+    <input type="search" class="feedback-text-input" placeholder="Search titles…" aria-label="Search Wispr Flow by title" data-wispr-import-search>
+    <ul class="feedback-import-list">${items.map((item, index) => {
+      const started = Date.parse(item.startedAt || '');
+      const when = Number.isFinite(started) ? new Date(started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Unknown date';
+      return `<li class="feedback-import-row">
+        <div class="feedback-import-meta">
+          <span class="feedback-import-title" title="${esc(item.title)}">${esc(item.title)}</span>
+          <span class="feedback-session-meta">${esc(`${when} · ${item.kind === 'note' ? 'Note' : 'Meeting'}`)}</span>
+        </div>
+        <orc-button variant="secondary" size="compact" data-wispr-import="${index}">${item.sessionId ? 'Open' : 'Import'}<span class="sr-only"> ${esc(item.title)}</span></orc-button>
+      </li>`;
+    }).join('')}</ul>
+    <p class="settings-hint" role="status" data-wispr-import-none hidden>No titles match that search.</p>`;
+  const rows = [...body.querySelectorAll('.feedback-import-row')];
+  body.querySelector('[data-wispr-import-search]').addEventListener('input', event => {
+    const query = event.target.value.trim().toLocaleLowerCase();
+    rows.forEach((row, index) => { row.hidden = !items[index].title.toLocaleLowerCase().includes(query); });
+    body.querySelector('[data-wispr-import-none]').hidden = rows.some(row => !row.hidden);
+  });
+  body.addEventListener('click', async event => {
+    const button = event.target.closest('[data-wispr-import]');
+    if (!button || button.getAttribute('aria-busy') === 'true') return;
+    const item = items[button.dataset.wisprImport];
+    if (item.sessionId) {
+      opened = true;
+      dialog.close();
+      location.hash = `${VIEW_HASH}/${encodeURIComponent(item.sessionId)}`;
+      return;
+    }
+    const label = button.firstChild;
+    // Busy rather than disabled, so the button keeps keyboard focus.
+    button.setAttribute('aria-busy', 'true');
+    label.textContent = 'Importing…';
+    showError('');
+    try {
+      item.sessionId = (await request('/wispr/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: item.key }),
+      })).id;
+      announce(`Imported ${item.title}`);
+      loadSessions();
+    } catch (failure) {
+      showError(failure.message);
+    }
+    button.removeAttribute('aria-busy');
+    label.textContent = item.sessionId ? 'Open' : 'Import';
+  });
 }
 
 function closeWisprMenu({ refocus = false } = {}) {
@@ -1509,11 +1361,8 @@ function ensureWisprMenu() {
     const button = event.target.closest('[data-key]');
     if (!button || button.getAttribute('aria-disabled') === 'true') return;
     const key = button.dataset.key;
-    const trigger = $('recordings-view')?.querySelector('[data-feedback-wispr="menu"]');
-    closeWisprMenu({ refocus: key !== 'hidden' });
-    if (key === 'refresh') refreshWisprNow();
-    else if (key === 'hidden') openHiddenWisprDialog(trigger);
-    else if (key === 'disconnect') disconnectWispr();
+    closeWisprMenu({ refocus: true });
+    if (key === 'disconnect') disconnectWispr();
   });
   bindContextMenu(wisprMenu, closeWisprMenu, { signal: sessionMenuSignal || undefined });
   return wisprMenu;
@@ -1521,23 +1370,11 @@ function ensureWisprMenu() {
 
 function openWisprMenu(button) {
   const menu = ensureWisprMenu();
-  const count = Number(wispr.hiddenCount || 0);
-  const syncedAt = Date.parse(wispr.lastSyncAt || '');
-  const syncSub = wisprBusy || wispr.syncing ? 'Refreshing…'
-    : Number.isFinite(syncedAt) ? `Last synced ${new Date(syncedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-    : 'Sync titles now';
-  const entries = [
-    { key: 'refresh', label: 'Refresh now', sub: syncSub, disabled: wisprBusy || !wispr.allowNetwork },
-    { key: 'hidden', label: `Show hidden (${count})`, disabled: count <= 0 },
-    { separator: true },
-    { key: 'disconnect', label: 'Disconnect Wispr Flow', danger: true, disabled: !wispr.canManage || wisprBusy },
-  ];
+  const disabled = !wispr.canManage || wisprBusy;
   menu.setAttribute('aria-label', 'Wispr Flow options');
-  menu.innerHTML = entries.map(entry => (entry.separator
-    ? '<div role="separator"></div>'
-    : `<button type="button" role="menuitem" data-key="${entry.key}" tabindex="-1"${entry.danger ? ' class="is-danger"' : ''}${entry.disabled ? ' aria-disabled="true"' : ''}>
-        <span class="run-menu-label">${esc(entry.label)}</span>${entry.sub ? `<span class="run-menu-sub">${esc(entry.sub)}</span>` : ''}
-      </button>`)).join('');
+  menu.innerHTML = `<button type="button" role="menuitem" data-key="disconnect" tabindex="-1" class="is-danger"${disabled ? ' aria-disabled="true"' : ''}>
+      <span class="run-menu-label">Disconnect Wispr Flow</span><span class="run-menu-sub">Keeps what you imported</span>
+    </button>`;
   button.setAttribute('aria-expanded', 'true');
   const rect = button.getBoundingClientRect();
   placeContextMenu(menu, button, rect.left, rect.bottom + 4);
@@ -1598,7 +1435,7 @@ function dayLabel(time) {
 }
 
 function isCurrentItem(item) {
-  return Boolean(viewSession && (viewSession.id === item.id || (item.wisprKey && viewSession.wisprKey === item.wisprKey)));
+  return Boolean(viewSession && viewSession.id === item.id);
 }
 
 function dayGroupsHtml(items, { idPrefix, level }) {
@@ -1628,7 +1465,7 @@ function listSectionHtml({ key, title, items, seeAll, empty }) {
   </section>`;
 }
 
-// Recordings made in Orc come first; Wispr Flow's meetings and notes after.
+// Recordings made in Orc come first; what was imported from Wispr Flow after.
 function sessionListHtml(list) {
   if (list === null) return '<p class="settings-hint is-waiting">Loading…</p>';
   if (!list.length) return '<p class="settings-hint feedback-list-empty">No recordings yet.</p>';
@@ -2066,18 +1903,19 @@ function connectReview(root, session, playClip, showStillAt, cueMedia) {
 }
 
 function detailHtml(item) {
-  if (loadingSessionId && (!item || (item.id !== loadingSessionId && item.wisprKey !== loadingSessionId))) {
-    return `<p class="pending-status">${loadingSessionId.startsWith('wispr-') ? 'Loading from Wispr Flow…' : 'Loading recording…'}</p>`;
+  if (loadingSessionId && (!item || item.id !== loadingSessionId)) {
+    return '<p class="pending-status">Loading recording…</p>';
   }
   if (loadingSessionError && !item) {
     return `<p class="feedback-error" role="alert">${esc(loadingSessionError)}</p>`;
   }
   if (!item) {
+    const wisprHint = wispr.connected ? 'import from Wispr Flow' : 'connect Wispr Flow to import meetings and notes';
     const emptyHint = bridge()
-      ? `Switch to the app you want to test and press ${keysHtml(shortcutText())}, record a call, or connect Wispr Flow.`
+      ? `Switch to the app you want to test and press ${keysHtml(shortcutText())}, record a call, or ${wisprHint}.`
       : canRecordVoice()
-        ? 'Record a voice note to talk through changes with this device’s microphone, or connect Wispr Flow to review your meetings and notes.'
-        : 'Connect Wispr Flow to review meetings and notes, or record in the Orc desktop app.';
+        ? `Record a voice note to talk through changes with this device’s microphone, or ${wisprHint}.`
+        : `Record in the Orc desktop app, or ${wisprHint}.`;
     return `<div class="feedback-empty"><p>${sessions?.length ? 'Pick a recording to review it.' : 'No recordings yet.'}</p>
       <p class="settings-hint">${emptyHint}</p></div>${rememberedVoicesHtml()}`;
   }
@@ -2521,7 +2359,7 @@ function wireDetail(detail) {
         });
         item.transcript = result.transcript;
         item.hasTranscript = Boolean(item.transcript.length);
-        if (viewSession === item) applyLoadedSession(item.id, item);
+        if (viewSession === item) applyLoadedSession(item);
         announce(data.remove ? 'Comment removed' : 'Comment saved');
       },
     });
@@ -2645,7 +2483,7 @@ function scheduleAppTranscriptPoll() {
       const loaded = await request(`/sessions/${encodeURIComponent(targetId)}`);
       if (!viewActive || viewSession?.id !== targetId) return;
       if (loaded.appTranscriptState !== 'transcribing') {
-        applyLoadedSession(targetId, loaded);
+        applyLoadedSession(loaded);
         renderView();
       } else {
         scheduleAppTranscriptPoll();
@@ -2675,18 +2513,13 @@ function loadSessions() {
   const authGen = wisprAuthGeneration;
   const promise = request('/sessions').then(body => {
     if (reqGen !== sessionsGeneration) return;
-    sessions = reconcileSessionsWithView(body.sessions || []);
+    sessions = body.sessions || [];
     if (authGen === wisprAuthGeneration && body.wispr) {
-      const prevLastSync = wispr.lastSyncAt;
       wispr = { ...wispr, ...body.wispr };
-      if (body.wispr.lastSyncAt && body.wispr.lastSyncAt !== prevLastSync && !body.wispr.error) {
-        wisprAutoRefreshFailed = false;
-      }
     }
     if (viewActive) {
       renderListPane();
       renderEmptyDetailHintIfNeeded();
-      if (authGen === wisprAuthGeneration) maybeAutoRefreshWispr(body.wispr);
     }
   }).catch(() => {
     if (reqGen !== sessionsGeneration) return;
@@ -2715,16 +2548,9 @@ function startDetailFetch(id) {
   loadingSessionError = '';
   const promise = request(`/sessions/${encodeURIComponent(id)}`, { signal: controller.signal }).then(loaded => {
     if (myDetailGen !== detailGeneration) return null;
-    applyLoadedSession(id, loaded);
+    applyLoadedSession(loaded);
     loadingSessionId = null;
     loadingSessionError = '';
-    if (loaded?.id && loaded.id !== id) {
-      const rawHash = `#${VIEW_HASH}/${id}`;
-      const encHash = `#${VIEW_HASH}/${encodeURIComponent(id)}`;
-      if (location.hash === rawHash || location.hash === encHash) {
-        history.replaceState(null, '', `#${VIEW_HASH}/${encodeURIComponent(loaded.id)}`);
-      }
-    }
     if (viewActive) {
       renderDetailPane();
       renderListPane();
@@ -2763,10 +2589,6 @@ async function openSavedSession(id) {
   }
   const loaded = await detailP;
   if (!loaded || viewSession?.id !== loaded.id) return;
-  const canonicalTarget = `${VIEW_HASH}/${encodeURIComponent(loaded.id)}`;
-  if (location.hash !== `#${canonicalTarget}`) {
-    history.replaceState(null, '', `#${canonicalTarget}`);
-  }
   // Replay is always a local review first, even with Suggest runs when I stop on.
   if (loaded.kind === 'replay') return;
   if (isAnalyzableRecording(loaded) && !isActiveRecording(loaded) && detailModes.get(loaded.id) !== 'review') {
@@ -2829,7 +2651,7 @@ function showView(hash) {
   }
   const id = routeId;
   loadVoices();
-  const needDetail = Boolean(id && viewSession?.id !== id && viewSession?.wisprKey !== id);
+  const needDetail = Boolean(id && viewSession?.id !== id);
   if (!id) {
     detailAbort?.abort();
     detailAbort = null;
@@ -3078,7 +2900,6 @@ export function activate({ signal, base, commands, settings: registerSettings, v
     <div class="recordings-view-body">
       <nav class="feedback-sessions" aria-label="Recordings">
         <div class="feedback-session-days" data-feedback-list></div>
-        <button type="button" class="feedback-show-hidden" data-feedback-show-hidden hidden></button>
         <div class="feedback-source-row" data-feedback-wispr-slot></div>
       </nav>
       <div class="feedback-detail" data-feedback-detail></div>
@@ -3088,7 +2909,6 @@ export function activate({ signal, base, commands, settings: registerSettings, v
   section.querySelector('[data-feedback-view-setup]').onclick = () => openSetup();
   section.querySelector('[data-feedback-view-replay]').onclick = openReplay;
   section.querySelector('[data-feedback-voice-new]').onclick = event => openVoiceDialog(event.currentTarget);
-  section.querySelector('[data-feedback-show-hidden]').onclick = event => openHiddenWisprDialog(event.currentTarget);
   wireAllPage(section.querySelector('[data-feedback-all]'));
   renderWisprHeader();
   for (const list of section.querySelectorAll('[data-feedback-list], [data-feedback-all-list]')) {
@@ -3116,7 +2936,6 @@ export function activate({ signal, base, commands, settings: registerSettings, v
       if (body?.wispr) wispr = { ...wispr, ...body.wispr };
       if (wispr.connected) {
         wisprAuthGeneration++;
-        wisprAutoRefreshFailed = false;
         await loadSessions();
       } else renderWisprHeader();
     } catch { /* ignore */ }
@@ -3168,7 +2987,7 @@ export function activate({ signal, base, commands, settings: registerSettings, v
       { label: 'Set up feedback recording', searchOnly: true, sub: 'Shortcut, sources and microphone', keywords: ['feedback', 'record', 'recording', 'playtest'], action: () => openSetup() },
       { label: 'Record a call', sub: 'Zoom or Slack huddle with consent and speaker labels', keywords: ['feedback', 'call', 'zoom', 'slack', 'audio'], action: () => openCallAudioFlow() },
       wispr.connected
-        ? { label: 'Refresh Wispr Flow', searchOnly: true, sub: 'Sync recent Wispr meetings and Scratchpad notes', keywords: ['wispr', 'flow', 'refresh', 'sync'], action: () => { location.hash = VIEW_HASH; refreshWisprNow(); } }
+        ? { label: 'Import from Wispr Flow', searchOnly: true, sub: 'Add recent meetings and Scratchpad notes to your recordings', keywords: ['wispr', 'flow', 'import', 'meeting', 'note'], action: () => { location.hash = VIEW_HASH; openWisprImport(); } }
         : { label: 'Connect Wispr Flow', searchOnly: true, sub: 'Sign in with Wispr Flow in your browser', keywords: ['wispr', 'flow', 'connect', 'sign in'], action: () => { location.hash = VIEW_HASH; connectWispr(); } },
     ];
     if (canRecordVoice()) {
@@ -3220,8 +3039,8 @@ export function activate({ signal, base, commands, settings: registerSettings, v
     replayDrafts.clear();
     askDrafts.clear();
     askThreads.clear();
-    wisprAutoRefreshPromise = null;
-    wisprAutoRefreshFailed = false;
+    wisprImportToken++;
+    $('feedback-import-dialog')?.close();
     autoSummarizedIds.clear();
     if (location.hash.startsWith('#' + VIEW_HASH)) location.hash = 'new';
   };

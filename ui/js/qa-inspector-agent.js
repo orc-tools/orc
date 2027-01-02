@@ -13,13 +13,12 @@
 // plain frame, set `__orcInspectorFrame` before running this file, and then
 // both go through postMessage with the QA window above the frame.
 //
-// js/measure-gaps.js and js/element-facts.js run just before this file, and
-// their functions are its globals.
+// The inspector vendor bundle, measure-gaps.js and element-facts.js run first.
 (() => {
   'use strict';
   if (globalThis.__orcInspector) return;
   // eslint-disable-next-line no-undef
-  const facts = { clipText, nameOf, rulesFor, shortName, tagOf, uniqueSelector };
+  const facts = { boxOf, clipText, drawnFont, isDrawn, lookOf, nameOf, rulesFor, shortName, tagOf, uniqueSelector, wordsBoxOf };
 
   const viaParent = globalThis.__orcInspectorFrame === true && window.parent !== window;
   const send = message => {
@@ -74,17 +73,18 @@
 
   // ---------- colours, names and roles ----------
 
+  // Convert computed CSS colours to sRGB before compositing. Clip out-of-gamut
+  // channels, but keep the full precision until the tooltip formats them.
+  const { rgb, formatHex, wcagContrast, audit } = globalThis.orcInspectorTools;
+  const channel = value => Math.min(1, Math.max(0, value ?? 0));
   function rgba(value) {
-    const match = /(?:rgba?\(|color\(srgb\s+)([^)]+)\)/.exec(value || '');
-    if (!match) return null;
-    const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-    if (parts.length < 3 || parts.slice(0, 3).some(Number.isNaN)) return null;
-    const scale = match[0].startsWith('color') ? 255 : 1;
-    const channel = index => Math.min(255, Math.max(0, parts[index] * scale));
-    return { r: channel(0), g: channel(1), b: channel(2), a: parts.length > 3 && !Number.isNaN(parts[3]) ? parts[3] : 1 };
+    const color = rgb(value);
+    if (!color) return null;
+    return { mode: 'rgb', r: channel(color.r), g: channel(color.g), b: channel(color.b), a: color.alpha ?? 1 };
   }
-  const hex = color => '#' + [color.r, color.g, color.b].map(part => Math.round(part).toString(16).padStart(2, '0')).join('').toUpperCase();
+  const hex = color => formatHex(color).toUpperCase();
   const blend = (top, under) => ({
+    mode: 'rgb',
     r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a),
     b: top.b * top.a + under.b * (1 - top.a), a: 1,
   });
@@ -98,7 +98,7 @@
     for (let at = element; at && at.nodeType === 1; at = at.parentElement) {
       const style = getComputedStyle(at);
       if (!stops && /gradient\(/.test(style.backgroundImage)) {
-        const found = (style.backgroundImage.match(/(?:rgba?\(|color\(srgb\s+)[^)]+\)/g) || []).map(rgba).filter(Boolean);
+        const found = (style.backgroundImage.match(/\b(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\([^)]+\)/gi) || []).map(rgba).filter(Boolean);
         if (found.length) {
           stops = { at: layers.length, colors: found };
           if (found.every(color => color.a >= 1)) break;
@@ -110,23 +110,11 @@
         if (color.a >= 1) break;
       }
     }
-    const lay = list => list.reduceRight((under, top) => blend(top, under), { r: 255, g: 255, b: 255, a: 1 });
+    const lay = list => list.reduceRight((under, top) => blend(top, under), { mode: 'rgb', r: 1, g: 1, b: 1, a: 1 });
     if (!stops) return [lay(layers)];
     // The gradient sits over the colours found below it and under those above.
     const above = layers.slice(0, stops.at), below = lay(layers.slice(stops.at));
     return stops.colors.map(stop => lay([...above, blend(stop, below)]));
-  }
-
-  function luminance(color) {
-    const channel = value => {
-      const part = value / 255;
-      return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-    };
-    return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
-  }
-  function contrast(front, back) {
-    const [light, dark] = [luminance(front), luminance(back)].sort((a, b) => b - a);
-    return (light + 0.05) / (dark + 0.05);
   }
 
   const ROLES = {
@@ -153,6 +141,7 @@
 
   const px = value => Math.round(parseFloat(value) || 0);
   const round = value => Math.round(value * 10) / 10;
+  const hasWords = element => Array.from(element.childNodes).some(node => node.nodeType === 3 && node.textContent.trim());
 
   // What the label beside a hovered element says.
   function tip(element) {
@@ -160,16 +149,14 @@
     const rect = element.getBoundingClientRect();
     const color = rgba(style.color);
     const backs = backgroundsOf(element);
-    const hasText = Array.from(element.childNodes).some(node => node.nodeType === 3 && node.textContent.trim());
     let ratio = null;
     let back = backs[0];
-    if (hasText && color) {
+    if (hasWords(element) && color) {
       // Against a gradient, the stop the text reads worst on.
       for (const under of backs) {
-        const value = contrast(blend(color, under), under);
+        const value = wcagContrast(blend(color, under), under);
         if (ratio == null || value < ratio) { ratio = value; back = under; }
       }
-      ratio = Math.round(ratio * 10) / 10;
     }
     const size = parseFloat(style.fontSize) || 0;
     const weight = parseInt(style.fontWeight, 10) || 400;
@@ -280,40 +267,70 @@
     marked: null,      // highlighted from the panel's tree, or the element a note is being written on
     measuring: null,   // the element measured to while ⌥ is held
     pins: [],          // [{id, selector}] notes on this page
-    to: null,          // the second element of a pair being compared with its design
+    pointer: null,     // {x, y} of the pointer while picking
   };
 
   // ---------- beside a design ----------
 
   // While the page sits beside its design, each layer's element is found by its
-  // selector, so the same two parts can be measured on both sides.
-  let design = null;   // { root, layers: {id: selector}, guides: {x, y} }
+  // selector, so the same two parts can be measured on both sides. `words` are the
+  // layers that are only the words in what is found. The design keeps what is picked
+  // and measured, so both sides say the same, and `shown` is what it says to draw
+  // here. `picks` are the nodes picked here that it has no layer for, and `alt` is
+  // whether it was last told that the key is down.
+  let design = null;   // { root, layers: {id: selector}, words: Set, guides: {x, y}, shown, picks, alt }
   let layerIds = new WeakMap();
+  let wordIds = new WeakMap();
+  let fonts = new Map();
   let layersStale = false;
   let lastLayers = '';
   let lastPlace = '';
-  let lastAim = '';
+  let lastPoint = 'null';
 
   function find(selector) {
     try { return selector ? document.querySelector(selector) : null; } catch { return null; }
   }
   const designRoot = () => (design ? find(design.layers[design.root]) : null);
 
-  function placeIn(root, element) {
-    const at = root.getBoundingClientRect(), rect = element.getBoundingClientRect();
-    return { x: round(rect.left - at.left), y: round(rect.top - at.top), width: round(rect.width), height: round(rect.height) };
+  // A box as the check measures it, from the frame's corner (figma/measure.cjs).
+  function placeIn(root, box) {
+    const at = root.getBoundingClientRect();
+    return { x: round(box.x - at.left), y: round(box.y - at.top), width: round(box.width), height: round(box.height) };
+  }
+  function fontOf(families) {
+    if (!fonts.has(families)) fonts.set(families, facts.drawnFont(families));
+    return fonts.get(families);
   }
 
-  // The layer of an element, or of the one it fills.
+  // What a person sees at an element, as the design's side picks its own parts
+  // (partFor() in design-parts.js): one that only holds others gives way to the
+  // one it is in, and an icon to its button.
+  const DRAWS = new Set(['img', 'svg', 'canvas', 'video', 'input', 'textarea', 'select', 'button', 'hr']);
+  function seenAt(element) {
+    if (!design || !element) return element;
+    const icon = element.closest('svg'), button = icon?.closest('button, a');
+    let at = button && !layerIds.has(icon) && !button.textContent.trim() ? button : icon || element;
+    while (at.parentElement && !layerIds.has(at) && !DRAWS.has(facts.tagOf(at)) && !hasWords(at) && !facts.isDrawn(facts.lookOf(at))) at = at.parentElement;
+    return at;
+  }
+
+  // The layer of an element, or of the one it fills, and of the words in it.
   function partOf(root, element) {
-    if (!element?.isConnected) return null;
-    const box = placeIn(root, element);
+    const box = placeIn(root, facts.boxOf(element));
     let layer = null;
     for (let at = element; at && !layer; at = at.parentElement) {
-      if (JSON.stringify(placeIn(root, at)) !== JSON.stringify(box)) break;
+      if (JSON.stringify(placeIn(root, facts.boxOf(at))) !== JSON.stringify(box)) break;
       layer = layerIds.get(at) || null;
     }
-    return { layer, name: facts.nameOf(element) || facts.shortName(element), box };
+    return { layer, words: wordIds.get(element) || null, name: facts.shortName(element), box, ...(!layer && { look: facts.lookOf(element, fontOf) }) };
+  }
+
+  // What is under the pointer, and where in the frame that is.
+  function pointed(root) {
+    const { pointer, hovered } = state;
+    if (!root || !pointer || state.mode !== 'pick' || !hovered?.isConnected) return null;
+    const corner = root.getBoundingClientRect();
+    return { node: idOf(hovered), x: round(pointer.x - corner.left), y: round(pointer.y - corner.top), part: partOf(root, hovered) };
   }
 
   function postDesign() {
@@ -321,12 +338,19 @@
     if (layersStale) {
       layersStale = false;
       layerIds = new WeakMap();
+      wordIds = new WeakMap();
+      fonts = new Map();
       const boxes = {};
       for (const [id, selector] of root ? Object.entries(design.layers) : []) {
         const element = find(selector);
         if (!element) continue;
-        layerIds.set(element, id);
-        boxes[id] = placeIn(root, element);
+        const box = facts.boxOf(element), words = design.words.has(id);
+        (words ? wordIds : layerIds).set(element, id);
+        boxes[id] = { ...placeIn(root, box), look: facts.lookOf(element, fontOf), ...(words && { words: placeIn(root, facts.wordsBoxOf(element) || box) }) };
+      }
+      for (const id of root ? design.picks : []) {
+        const element = byId(id);
+        if (element) boxes[id] = { ...placeIn(root, facts.boxOf(element)), look: facts.lookOf(element, fontOf) };
       }
       const key = JSON.stringify(boxes);
       if (key !== lastLayers) {
@@ -341,15 +365,19 @@
       lastPlace = place;
       send({ event: 'place', origin });
     }
-    if (!root) return;
-    const aim = { from: partOf(root, state.selected), to: partOf(root, state.measuring || state.to) };
-    const key = JSON.stringify(aim);
-    if (key === lastAim) return;
-    lastAim = key;
-    // A pair picked in the design comes back to it as nothing new.
-    if (aimedHere) send({ event: 'aim', ...aim });
+    const at = pointed(root), point = JSON.stringify(at);
+    if (point === lastPoint) return;
+    lastPoint = point;
+    send({ event: 'point', at });
   }
-  let aimedHere = false;
+
+  // While ⌥ is held the design measures to what is under the pointer. Either
+  // side can have the keyboard, and a move says whether the key is down.
+  function tellAlt(down) {
+    if (!design || design.alt === down) return;
+    design.alt = down;
+    send({ event: 'alt', down });
+  }
 
   function guideLines() {
     const corner = design && designRoot()?.getBoundingClientRect();
@@ -358,6 +386,19 @@
       ...design.guides.x.map(x => ({ kind: 'line', x1: round(corner.left + x), x2: round(corner.left + x), y1: 0, y2: innerHeight })),
       ...design.guides.y.map(y => ({ kind: 'line', x1: 0, x2: innerWidth, y1: round(corner.top + y), y2: round(corner.top + y) })),
     ];
+  }
+
+  // What the design says to draw, from the corner of its frame: what is picked or
+  // measured, and what there is to say about the part pointed at on either side. That
+  // is only an outline until the design has caught up with the pointer.
+  function shownShapes(focus) {
+    const { shown } = design, corner = shown && designRoot()?.getBoundingClientRect();
+    const caught = Boolean(corner) && shown.node === (focus ? idOf(focus) : null);
+    const said = corner ? [shown.kept, ...(caught ? [shown.now] : [])] : [];
+    const place = mark => Object.fromEntries(Object.entries(mark).map(([name, value]) => [name,
+      /^x\d?$/.test(name) ? round(value - shown.left + corner.left) : /^y\d?$/.test(name) ? round(value - shown.top + corner.top) : value]));
+    return { shapes: [...(focus && !caught ? [outline(focus)] : []), ...said.flatMap(({ shapes }) => shapes).map(place)],
+      labels: said.flatMap(({ labels }) => labels).map(place) };
   }
 
   let lastOverlay = '';
@@ -373,10 +414,11 @@
         const radius = px(getComputedStyle(target).borderTopLeftRadius);
         shapes.push({ kind: 'outline', x: rect.x - 3, y: rect.y - 3, width: rect.width + 6, height: rect.height + 6, radius: radius + 3 });
       }
+    } else if (design && state.mode !== 'off') {
+      ({ shapes, labels } = shownShapes(state.hovered?.isConnected ? state.hovered : null));
     } else if (state.mode !== 'off') {
       const selected = state.selected?.isConnected ? state.selected : null;
-      const against = state.measuring || state.to;
-      const measuring = against?.isConnected ? against : null;
+      const measuring = state.measuring?.isConnected ? state.measuring : null;
       if (selected && measuring && measuring !== selected) {
         const lines = measure(selected, measuring);
         shapes = [outline(measuring, true), outline(selected), ...lines.map(({ label, ...line }) => line)];
@@ -387,7 +429,7 @@
         ];
       } else {
         const focus = state.marked?.isConnected ? state.marked : state.hovered?.isConnected ? state.hovered : null;
-        if (focus) shapes = design ? [outline(focus)] : boxShapes(focus);
+        if (focus) shapes = boxShapes(focus);
         if (selected && selected !== focus) shapes.push(outline(selected));
       }
     }
@@ -454,11 +496,15 @@
 
   function onMove(event) {
     if (state.mode === 'off') return;
-    const element = target(event);
+    const element = seenAt(target(event));
     const measuring = event.altKey && state.selected?.isConnected && element && element !== state.selected ? element : null;
     const hovered = picking() ? element : null;
-    if (measuring === state.measuring && hovered === state.hovered) return;
-    if (measuring !== state.measuring) aimedHere = true;
+    state.pointer = { x: event.clientX, y: event.clientY };
+    tellAlt(event.altKey);
+    if (measuring === state.measuring && hovered === state.hovered) {
+      if (design) refresh();
+      return;
+    }
     state.measuring = measuring;
     state.hovered = hovered;
     hoverPending = true;
@@ -475,19 +521,17 @@
     if (!picking()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const element = target(event);
+    const element = seenAt(target(event));
     if (!element) return;
     if (state.mode === 'pick' && design) {
-      // Picking goes on, as on the design: ⌥ picks the pair's second part.
-      aimedHere = true;
-      const second = event.altKey && state.selected?.isConnected && element !== state.selected;
-      if (second) state.to = element;
-      else {
-        state.selected = element === state.selected && !state.to ? null : element;
-        state.to = null;
-      }
-      state.measuring = null;
-      refresh();
+      // Picking goes on, as on the design, which decides what the press picks.
+      state.hovered = element;
+      state.pointer = { x: event.clientX, y: event.clientY };
+      const at = pointed(designRoot());
+      if (!at) return;
+      const pick = at.part.layer ? null : at.node;
+      design.picks = event.altKey ? [design.picks[0], pick] : [pick];
+      send({ event: 'press', alt: event.altKey, at });
     } else if (state.mode === 'pick') {
       state.selected = element;
       state.hovered = null;
@@ -513,23 +557,8 @@
     refresh();
   }
 
-  // Beside a design ⌥ measures to what is already under the pointer. Either
-  // side can have the keyboard, so each tells the other about the key.
-  function altBesideDesign(down) {
-    if (!down) return stopMeasuring();
-    if (!picking() || !state.selected || !state.hovered || state.hovered === state.selected || state.measuring) return;
-    aimedHere = true;
-    state.measuring = state.hovered;
-    refresh();
-  }
-
   function onKey(event) {
-    if (event.key === 'Alt' && design) {
-      if (event.repeat) return;
-      altBesideDesign(event.type === 'keydown');
-      send({ event: 'alt', down: event.type === 'keydown' });
-      return;
-    }
+    if (event.key === 'Alt' && design) return void tellAlt(event.type === 'keydown');
     if (event.key === 'Alt' && state.selected) {
       if (event.type === 'keyup') stopMeasuring();
       return;
@@ -548,39 +577,61 @@
   window.addEventListener('pointermove', onMove, true);
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', onKey, true);
-  window.addEventListener('scroll', refresh, true);
+  // What scrolls inside the page moves its parts about in the frame.
+  window.addEventListener('scroll', event => { refresh(); if (design && event.target !== document) settle(); }, true);
   // The key can come up while something else has the keyboard.
-  window.addEventListener('blur', stopMeasuring);
+  window.addEventListener('blur', () => { stopMeasuring(); tellAlt(false); });
   const moved = () => { layersStale = true; refresh(); };
   window.addEventListener('resize', moved);
-  // A picture or a stylesheet that arrives late moves what is below it.
+  // A picture, a font or a stylesheet that arrives late moves what is below it.
   window.addEventListener('load', moved, true);
-  document.addEventListener('mouseleave', () => {
-    if (!state.hovered && !state.measuring) return;
+  document.fonts?.addEventListener('loadingdone', moved);
+  // Out of a part and into none is out of the page: WebKit tells the document no
+  // more than that.
+  window.addEventListener('mouseout', event => {
+    if (event.relatedTarget || (!state.hovered && !state.measuring)) return;
     state.hovered = null;
     state.measuring = null;
+    state.pointer = null;
     hoverPending = true;
     refresh();
-  });
+  }, true);
 
   // The tree follows the page: a change tells the QA window to ask again.
   let changeTimer = null;
-  const watch = new MutationObserver(() => {
+  function settle() {
     if (state.mode === 'off' && !state.pins.length && !design) return;
     clearTimeout(changeTimer);
     changeTimer = setTimeout(() => {
       if (state.selected && !state.selected.isConnected) state.selected = null;
-      if (state.to && !state.to.isConnected) state.to = null;
       moved();
       if (state.mode !== 'off') send({ event: 'changed' });
     }, 250);
-  });
+  }
+  const watch = new MutationObserver(settle);
   const observe = () => watch.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
   // Orc.app runs this when the document is parsed; a script run sooner waits.
   if (document.documentElement) observe();
   else document.addEventListener('readystatechange', observe, { once: true });
 
   // ---------- commands ----------
+
+  // Keep DOM references in this world. Only send enough to identify and
+  // inspect each finding, never axe's HTML excerpts or the full page report.
+  async function auditPage() {
+    const { violations, incomplete } = await audit();
+    const issues = [];
+    let total = 0;
+    for (const rule of violations) {
+      total += rule.nodes.length;
+      for (const { element, target, impact } of rule.nodes) {
+        if (issues.length >= 100) break;
+        issues.push({ node: element ? idOf(element) : null, selector: facts.clipText(target.flat().join(' › '), 200),
+          impact, help: rule.help });
+      }
+    }
+    return { issues, total, incomplete: incomplete.length };
+  }
 
   function command(input) {
     const cmd = input && typeof input === 'object' ? input : {};
@@ -593,15 +644,18 @@
         state.mode = mode;
         state.hovered = null;
         state.measuring = null;
-        if (mode === 'off') { state.selected = null; state.to = null; state.marked = null; }
+        if (mode === 'off') { state.selected = null; state.marked = null; }
         if (mode !== 'annotate') state.marked = null;
         hoverPending = true;
         refresh();
         return { mode };
       }
+      case 'audit':
+        return auditPage();
       case 'select': {
         const element = byId(cmd.node);
         if (!element) return null;
+        if (cmd.reveal) element.scrollIntoView({ block: 'center', inline: 'nearest' });
         state.selected = element;
         if (state.mode === 'off') state.mode = 'idle';
         refresh();
@@ -634,11 +688,12 @@
       case 'design': {
         const layers = cmd.layers && typeof cmd.layers === 'object' ? cmd.layers : null;
         const guides = axis => (Array.isArray(cmd.guides?.[axis]) ? cmd.guides[axis].filter(Number.isFinite).slice(0, 20) : []);
-        design = layers ? { root: cmd.root, layers, guides: { x: guides('x'), y: guides('y') } } : null;
-        lastLayers = lastPlace = lastAim = '';
+        design = layers ? { root: cmd.root, layers, words: new Set(Array.isArray(cmd.words) ? cmd.words : []), guides: { x: guides('x'), y: guides('y') }, shown: null, picks: [], alt: false } : null;
+        lastLayers = lastPlace = '';
         layersStale = true;
-        aimedHere = false;
-        if (!design) state.to = null;
+        lastPoint = 'null';
+        // The design keeps what is picked beside it.
+        state.selected = state.measuring = null;
         refresh();
         return Boolean(designRoot());
       }
@@ -647,18 +702,12 @@
         for (const axis of ['x', 'y']) design.guides[axis] = (Array.isArray(cmd[axis]) ? cmd[axis] : []).filter(Number.isFinite).slice(0, 20);
         refresh();
         return true;
-      // The pair picked in the design, by layer.
-      case 'aim':
+      // What the design says to draw here.
+      case 'show':
         if (!design) return null;
-        aimedHere = false;
-        state.selected = find(design.layers[cmd.from]);
-        state.to = state.selected && find(design.layers[cmd.to]);
-        state.measuring = null;
+        design.shown = cmd.shown;
         refresh();
-        return Boolean(state.selected);
-      case 'alt':
-        if (design) altBesideDesign(Boolean(cmd.down));
-        return null;
+        return true;
       case 'scroll':
         if (Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) window.scrollBy({ left: cmd.x, top: cmd.y, behavior: 'instant' });
         return null;
@@ -673,11 +722,11 @@
 
   globalThis.__orcInspector = { command };
   if (viaParent) {
-    window.addEventListener('message', event => {
+    window.addEventListener('message', async event => {
       const data = event.data;
       if (event.source !== window.parent || data?.orcInspector !== 'command') return;
       let result = null, error = null;
-      try { result = command(data.command); } catch (failure) { error = String(failure?.message || failure); }
+      try { result = await command(data.command); } catch (failure) { error = String(failure?.message || failure); }
       send(error ? { event: 'reply', id: data.id, error } : { event: 'reply', id: data.id, result });
     });
   }

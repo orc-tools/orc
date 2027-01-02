@@ -9,6 +9,7 @@
 // (GET /api/runs/<id>/qa/summary, which does not start its app).
 
 import { $, esc, runById, setSidebarOpen, toast } from './core.js';
+import { failureText } from './dom-text.js';
 import { CLOSE_ICON } from './toast.js';
 import { openQaWindow, reserveQaWindow } from './qa-launch.js';
 import {
@@ -172,7 +173,7 @@ async function loadSteps(mine, focusSteps) {
   } catch (failure) {
     if (mine !== loads) return;
     // Steps already on the page are better than an error in their place.
-    if (!page.steps) page.stepsError = failure.message;
+    if (!page.steps) page.stepsError = failureText(failure.message);
   }
   render();
   // After choosing a run, reach Start or Continue even below the fold. Don't
@@ -193,7 +194,7 @@ async function load(focusSteps = false) {
     Object.assign(page, { data, loadError: '', listedFor: page.target });
   } catch (failure) {
     if (mine !== loads) return;
-    if (needsList()) page.loadError = failure.message;
+    if (needsList()) page.loadError = failureText(failure.message);
   }
   render();
   panel?.render();
@@ -226,7 +227,7 @@ async function openTool(tool) {
     else toast(`The fresh session on ${project.name} is ready.`, { actions: [{ label: 'Open', onClick: () => openQaWindow(runId) }] });
   } catch (failure) {
     reserved?.close();
-    page.error = failure.message;
+    page.error = failureText(failure.message);
   }
   page.busy = '';
   render();

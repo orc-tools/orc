@@ -1,5 +1,6 @@
 """The Vaults page's routes, and the thread that runs each vault's
 automations, both only while the plugin is enabled."""
+import base64
 import contextlib
 import functools
 import html
@@ -9,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import claude_accounts
 import connect_files
@@ -18,7 +19,7 @@ import model_upgrades
 import orc_crypto
 import page_frame
 
-from . import vault_build, vault_references, vault_store, vault_sync, vault_work
+from . import vault_brand, vault_build, vault_references, vault_store, vault_sync, vault_work
 
 PREFIX = "/api/vaults"
 CLOUDFLARE = PREFIX + '/.cloudflare'
@@ -44,6 +45,11 @@ APP_FILE = re.compile(r"/vault-app/([a-z-]+\.(?:js|css))")
 HERE = Path(__file__).resolve().parent
 VAULT = re.compile(r"/api/vaults/([a-z0-9-]+)(/soul|/notes|/delete|/build|/unqueue|/stop|/undo|/settings|/tools|/links|/sync|/references)?")
 HISTORY_SHOWN = 20
+# A font of the project a page is about, in its @font-face, and how much of
+# them one page carries.
+FONT_URL = re.compile(r"""url\(\s*(["']?)(?:\./)?(%s/[^"'()<>\s]+?(?:%s))\1\s*\)"""
+                      % (vault_store.PROJECT, "|".join(map(re.escape, vault_store.FONT_KINDS))), re.I)
+FONTS_MAX_BYTES = 2 * 1024 * 1024
 # The orcVault bridge a page talks to Orc through (ui/page-script.js).
 LEAD = page_frame.bridge("orcVault")
 
@@ -115,7 +121,7 @@ class Service:
         self.store = vault_store.Store(
             context["home"] / ".orc",
             offered=context.get("plugin_vault_templates"),
-            encryption_key=self._encryption_key,
+            encryption_key=context.get("encryption_key"),
         )
         self.builder = vault_build.Builder(self.store, meetings=context.get("calendar_meetings"),
                                            read_config=context.get("read_config_full"),
@@ -128,6 +134,8 @@ class Service:
         self.work = vault_work.Work(self.store, lambda: provider("campaigns"), self._may_join)
         self.references = vault_references.References()
         self.builder.about = self.work.about
+        self.builder.look = self.look
+        self.builder.project_file = self.project_file
         self.builder.make_plugin = self.make_plugin
         self.builder.asked = lambda slug: self._tell("vault-page", slug)
         self._stop = threading.Event()
@@ -150,7 +158,7 @@ class Service:
     def _cloud_allowed(self):
         return self._live() and self.context.get('vault_cloud', lambda: False)()
 
-    def _connect_id(self):
+    def _connect_id(self, key=None):
         files = self._plugin_files()
         if not files or not self._cloud_allowed():
             return None
@@ -158,7 +166,7 @@ class Service:
         state = account.sync.account()
         if not state or not state.get('owner') or not account.token or account.key_mismatch:
             return None
-        key = self._encryption_key()
+        key = key or self._encryption_key()
         return orc_crypto.opaque_namespace('vaults:' + state['userId'], key) if key else None
 
     def _may_join(self):
@@ -186,28 +194,30 @@ class Service:
         # computers still running an older release. Pin each pass to one login.
         account = client.account
         token = getattr(account, 'token', None)
-        destination = self._connect_id()
-        if destination and token and client.key == self._encryption_key():
+        destination = self._connect_id(client.key)
+        if destination and token:
             def api(path, data=None, method=None):
                 if token != account.token or not self._cloud_allowed() or not account.sync.account():
                     raise ValueError('Orc Connect changed during vault sync. Try again.')
                 reply = account.call(token, method, path, data)
                 # A list can arrive after sign-out or a key change. Discard it
                 # before the file merger can restore anything on this computer.
-                if method == 'GET' and (token != account.token or destination != self._connect_id()):
+                if method == 'GET' and (token != account.token or destination != self._connect_id(client.key)):
                     raise ValueError('Orc Connect changed during vault sync. Try again.')
                 return reply
 
             private = connect_files.NamespaceClient(SimpleNamespace(api=api), client.key, 'vaults:' + destination)
             tracked = state.setdefault('personal', {}).setdefault(destination, {})
             changed |= self._sync_tree(private, tracked, base_dir / destination if base_dir else None, destination)
+            client.unreadable += private.unreadable
         if changed:
             self._tell('vault-page', '')
         return changed
 
     def _sync_tree(self, client, state, base_dir, destination):
         store = self.store
-        key = client.key if destination else self._encryption_key()
+        key = client.key
+        trash = connect_files.SyncTrash(store.root)
 
         def is_building(slug):
             if not slug or not (store.root / slug / vault_store.META).is_file():
@@ -233,9 +243,13 @@ class Service:
                     out.append(f"{slug}/{note['path']}")
                 for ppath, _st in store._page_files(folder):
                     out.append(f"{slug}/{vault_store.PAGE}/{ppath}")
-                ps = store.root / vault_store.STATE / slug / vault_store.PAGE_STATE
-                if not destination and ps.is_file():
-                    out.append(f".state/{slug}/{vault_store.PAGE_STATE}")
+            # An interrupted deletion can leave settings without a vault.
+            state_root = store.root / vault_store.STATE
+            if not destination and state_root.is_dir() and not state_root.is_symlink():
+                for folder in state_root.iterdir():
+                    if (vault_store.SLUG.fullmatch(folder.name) and not folder.is_symlink()
+                            and (folder / vault_store.PAGE_STATE).is_file()):
+                        out.append(f".state/{folder.name}/{vault_store.PAGE_STATE}")
             return sorted(out)
 
         def _target_for(rel):
@@ -248,8 +262,15 @@ class Service:
                 slug = parts[0]
                 if any(p in ("", ".", "..") or p.startswith(".") for p in parts[1:]):
                     return None, None
-                return store._inside(store.root, rel), slug
+                try:
+                    return store._inside(store.root, rel), slug
+                except vault_store.VaultError:
+                    return None, None
             return None, None
+
+        def dependent_owner(rel):
+            if rel.startswith(".state/"):
+                return _target_for(rel)[1]
 
         def read_local(rel):
             target, slug = _target_for(rel)
@@ -258,14 +279,12 @@ class Service:
             try:
                 return vault_store._read_bytes(target, key=key)
             except (OSError, ValueError):
-                if destination:
-                    raise  # Unreadable content is not a local deletion.
                 return None
 
         def write_local(rel, data):
             target, slug = _target_for(rel)
             if target is None or is_building(slug):
-                return
+                return False
             if destination:
                 with store._locked():
                     if (store.root / slug).exists() and store.connect_id(slug) != destination:
@@ -279,10 +298,11 @@ class Service:
         def delete_local(rel):
             target, slug = _target_for(rel)
             if target is None or is_building(slug):
-                return
-            if target.is_file():
-                with contextlib.suppress(OSError):
-                    target.unlink()
+                return False
+            if target.name == vault_store.META:
+                trash.move_item(rel)
+            else:
+                trash.move(rel, owner=dependent_owner(rel))
 
         def skip(rel):
             if destination:
@@ -295,7 +315,7 @@ class Service:
             if rel == '.state/' + vault_store.ORDER:
                 # Deleted vaults can still be named in the last saved order.
                 known = set(store.slugs())
-                return any(slug not in known or store.personal(slug) for slug in store._order())
+                return any(slug not in known or store.personal(slug) for slug in store._order(key=key))
             slug = rel.removeprefix('.state/').partition('/')[0]
             return store.personal(slug) or is_building(slug)
 
@@ -308,6 +328,10 @@ class Service:
             state=state,
             base_dir=base_dir,
             skip=skip,
+            local_root=store.root,
+            nested=(vault_store.STATE,),
+            marker=vault_store.META,
+            dependent_owner=dependent_owner,
         )
 
     def _start(self, name, target, may_run):
@@ -380,14 +404,65 @@ class Service:
         """A file beside the page, such as a picture. The page itself is
         shown only inside its frame: at an address of its own it would have
         nothing around it to keep it there."""
-        body, kind = self.store.page_file(slug, path)
+        body, kind = self.page_file(slug, path)
         if kind == "text/html":
             raise vault_store.VaultError(403, "A vault's page opens inside Orc.", "framed_only")
         return self._send(handler, slug, body, kind)
 
+    def page_file(self, slug, path):
+        """A file beside the page. One of its project's shows from there until
+        the build ends and Orc keeps a copy."""
+        try:
+            return self.store.page_file(slug, path)
+        except vault_store.VaultError as missing:
+            folder, _, name = path.partition("/")
+            found = self.project_file(slug, name) if missing.status == 404 and folder == vault_store.PROJECT else None
+            if not found:
+                raise
+            return Path(found).read_bytes(), vault_store.PAGE_TYPES[Path(found).suffix.lower()]
+
+    def project_file(self, slug, path):
+        """The full path of a picture or font of the project a vault is about, or None."""
+        project = self.work.project(slug)
+        return vault_brand.find(project["path"], path) if project else None
+
+    def project_icon(self, path):
+        found = self.context.get("project_icon")
+        return found(path) if callable(found) else None
+
+    def look(self, slug, new):
+        """What a build is told of the look of the project its vault is about."""
+        project = self.work.project(slug)
+        if not project or not Path(project["path"]).is_dir():
+            return []
+        return vault_brand.told(project["path"], project["name"], self.project_icon(project["path"]), new)
+
+    def _with_fonts(self, slug, body):
+        """The page with its project's fonts inside it. A page in a sandbox has
+        no origin, and a browser refuses such a page every font it has to fetch."""
+        room, fonts = FONTS_MAX_BYTES, {}
+
+        def inside(match):
+            nonlocal room
+            path = unquote(match[2])
+            if path not in fonts:
+                try:
+                    data, kind = self.page_file(slug, path)
+                except (OSError, vault_store.VaultError):
+                    return match[0]
+                if len(data) > room:
+                    return match[0]
+                room -= len(data)
+                fonts[path] = 'url("data:%s;base64,%s")' % (kind, base64.b64encode(data).decode("ascii"))
+            return fonts[path]
+
+        return FONT_URL.sub(inside, body.decode("utf-8", "replace")).encode("utf-8")
+
+    @orc_crypto.file_reads()
     def serve_frame(self, handler, slug, mode=None):
         name = self.store.name(slug)
         body, _kind = self.store.page_file(slug, vault_store.PAGE_INDEX)
+        body = self._with_fonts(slug, body)
         page = page_frame.framed(body, page_base(slug), "orcVault", LEAD, mode,
                                  self.store.page_state(slug), self.store.public_live(slug))
         return self._send(handler, slug, page_frame.frame("%s page" % name, page, mode), "text/html")
@@ -462,12 +537,14 @@ class Service:
         except Exception:
             return None
 
+    @orc_crypto.file_reads()
     def listed(self):
-        self.work.join()
-        rows = self.work.rows()
+        records = self.work.join()
+        rows = self.work.rows(records)
         return [{**vault, "building": self.builder.building(vault["slug"]), "work": rows.get(vault["slug"])}
                 for vault in self.store.list()]
 
+    @orc_crypto.file_reads()
     def detail(self, slug):
         """A vault as its page in Orc shows it: the store's detail, how its
         build stands and what it was last asked."""
@@ -477,7 +554,8 @@ class Service:
         connect = self.store.connect_id(slug)
         if connect:
             sync.update(connect=True, paused=connect != self._connect_id())
-        return {**self.store.detail(slug), "build": build, "work": self.work.rows().get(slug), "history": self.store.history(slug, HISTORY_SHOWN),
+        return {**self.store.detail(slug), "build": build, "work": self.work.rows(vault=slug).get(slug),
+                "history": self.store.history(slug, HISTORY_SHOWN),
                 "accounts": claude_accounts.available(), "phoneUrl": self.phone_url(), "sync": sync}
 
     @staticmethod
@@ -538,8 +616,8 @@ class Service:
             store.reorder(data["order"])
             return 200, {"vaults": self.listed()}
         if path == REFERENCES:
-            only(data, "repos")
-            return 200, self.references.read(self.work.known_repos(data.get("repos")), [], [])
+            only(data, "repos", "name", "say")
+            return 200, self.drawn_on(self.work.known_repos(data.get("repos")), data.get("name", ""), data.get("say", ""))
         if path == PREFIX:
             return 200, self.create(data)
         match = PAGE_STATE.fullmatch(path)
@@ -643,6 +721,23 @@ class Service:
         else:
             return None, None
         return 200, self.detail(slug)
+
+    def drawn_on(self, repos, name, say):
+        """What a new vault of this name would draw on: the one project it is
+        about, which it names or links, with the icon it can wear, and what
+        goes past while its page is built."""
+        if not isinstance(name, str) or not isinstance(say, str):
+            raise vault_store.invalid("name and say are text.")
+        project = self.work.about_project(repos, name, say)
+        found = self.references.read(repos or ([project["path"]] if project else []), [], [])
+        if project:
+            path = str(Path(project["path"]).expanduser().resolve())
+            icon = self.project_icon(path)
+            logo = None if icon else next((logo for logo in vault_brand.logos(path)
+                                           if Path(logo).suffix.lower() in vault_references.PICTURE_TYPES), None)
+            project = {**project, "icon": "/api/project-icon?project=" + quote(project["path"], safe="") if icon
+                       else "%s/%s" % (REFERENCES, self.references.keep(path, logo)) if logo else ""}
+        return {**found, "project": project}
 
     def create(self, data):
         """A new vault with what it draws on, and its first build started when

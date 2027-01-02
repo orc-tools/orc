@@ -39,7 +39,7 @@ export function composeIn(path, prompt) {
   try {
     localStorage.setItem(NEW_CONV_HANDOFF_KEY, JSON.stringify({ id, project: path || '', prompt }));
   } catch {
-    return 'Orc could not hand this to a new conversation. Try again.';
+    return 'Orc could not hand this to New run. Try again.';
   }
   location.hash = `#new?handoff=${encodeURIComponent(id)}`;
   return '';
@@ -65,7 +65,7 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
 
   // `row` is the vault's row in /api/vaults, and `record` the id of what it
   // links and runs, which a preview of Orc has none of.
-  let row = null, record = '', tab = '', active = false, detail = null;
+  let row = null, record = '', tab = '', active = false, detail = null, chatDefaults = null;
   let reading = 0, readAt = 0, timer = 0;
   let flight = null, wasBuilding = false;
   let unsent = []; // words for the chat, which has not loaded yet
@@ -82,8 +82,10 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
 
   // The page was read again, or something is being asked of it.
   function followPage(next) {
-    if (!next || !active) return;
+    if (!active) return;
+    if (!next) return drawDock();
     const building = next.build?.state === 'building', { exists } = next.vault.page;
+    chatDefaults = { model: next.settings.model, effort: next.settings.effort };
     row = { ...row, ...next.vault, work: next.work || row.work };
     if (building !== wasBuilding) {
       wasBuilding = building;
@@ -158,7 +160,7 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
   const board = openBoard({ host: boardHost, signal, pages, change,
     keepPicture: async (id, picture) => (await ask(`${id}/pictures`, { picture })).picture,
     ask: piece => draftInDock(`Change the page “${piece.title || 'Page'}” on the board: `) });
-  const dock = openDock({ host: stage, bar: chatSlot, signal, notices, start: async (id, message) => {
+  const dock = openDock({ host: stage, page, bar: chatSlot, signal, notices, start: async (id, message) => {
     const { runId } = await ask(`${id}/chats`, message);
     if (record === id) read();
     return runId;
@@ -170,11 +172,15 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
     page.cover(over ? Math.min(stage.clientHeight - over.offsetTop, Math.round(stage.clientHeight * .6)) : 0);
   });
   for (const node of chatParts) chatSize.observe(node);
+  const dockReady = () => detail && !flight && STAGED.includes(tab);
   function drawDock() {
     const away = tab === 'overview' && Boolean(row.page?.ownsBox);
     stage.classList.toggle('has-own-box', away);
-    if (!STAGED.includes(tab) || flight || !detail) dock.hide();
-    else dock.show({ ...detail.project, name: row.name, away }, detail.chats);
+    if (!dockReady()) dock.hide();
+    else {
+      dock.show({ ...detail.project, chatDefaults, name: row.name, away }, detail.chats);
+      sendDrafts();
+    }
   }
 
   // Words for the chat wait for it: the page can be there before what the vault links and runs.
@@ -184,7 +190,7 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
     return '';
   }
   function sendDrafts() {
-    if (detail && !flight && STAGED.includes(tab)) for (const text of unsent.splice(0)) dock.draft(text);
+    if (dockReady() && chatDefaults) for (const text of unsent.splice(0)) dock.draft(text);
   }
 
   function apply(next) {
@@ -193,7 +199,6 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
     if (tab === 'board') board.draw(next);
     drawBar();
     drawDock();
-    sendDrafts();
   }
   // Changes go one after another, and only the last answer is drawn: the one
   // before it is a board without what the user has done since.
@@ -338,7 +343,7 @@ export function openScreen({ section, signal, room, ask, data, act, changed }) {
     sprintPage.replaceChildren();
     flight?.node.remove();
     room.leave();
-    detail = sprint = sprintError = flight = null;
+    detail = chatDefaults = sprint = sprintError = flight = null;
     wasBuilding = false;
     unsent = [];
   }

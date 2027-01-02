@@ -1,4 +1,5 @@
 import { $, afterFirstPaint, announce } from './core.js';
+import { reportChunkLoadError } from './chunk-load.js';
 import { loadStyles } from './lazy-css.js';
 import { settingsFoldHtml } from './settings-sections.js';
 
@@ -53,7 +54,7 @@ export function showFilesPanel(run) {
   if (!started) return;
   ensureBrowser().then(mod => {
     if (wantedRun?.id === run?.id) mod.show(wantedRun);
-  }).catch(error => announce(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Files' }));
 }
 export function hideFilesPanel() {
   wantedRun = null;
@@ -69,7 +70,7 @@ export function openRunFile(runId, path, lines = null) {
       pending = null;
       mod.open(next.runId, next.path, next.lines);
     }
-  }).catch(error => announce(error.message));
+  }).catch(error => reportChunkLoadError(error, { label: 'Files' }));
 }
 export async function runFileAction(runId, path, action) {
   if (!started) throw new Error('Files browser is still starting.');

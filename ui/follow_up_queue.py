@@ -81,7 +81,9 @@ def write(path, state, event, *, caller):
         refuse("follow-up queue", path.parent.name, caller, before, "schedule held work")
     if after != target:
         refuse("follow-up queue", path.parent.name, caller, before, (event, after))
-    if not state.get("items") and not state.get("held") and not state.get("handed"):
+    if raw.get("ampEvents") and "ampEvents" not in state:
+        state["ampEvents"] = raw["ampEvents"]
+    if not state.get("items") and not state.get("held") and not state.get("handed") and not state.get("ampEvents"):
         path.unlink(missing_ok=True)
         return
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".follow-ups.", suffix=".tmp")

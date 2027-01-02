@@ -23,7 +23,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from . import vault_store
+from . import vault_brand, vault_store
 
 LOCK = ".joining.lock"
 BRIEF = re.compile(r"^##\s+Brief\s*\n(.*?)(?=^##\s|\Z)", re.M | re.S)
@@ -107,13 +107,14 @@ class Work:
         return found
 
     def join(self):
-        """Give every vault a record and every project a vault."""
+        """Give every vault a record and every project a vault. Return the
+        records for reuse when nothing needed changing."""
         service = self.service
         if service is None or not self.may_join():
             return
         records, vaults = self._records(), set(self.store.slugs())
         if not service.pages.unplaced() and set(self._claims(records, vaults)) == vaults and not self._homeless(records, vaults):
-            return
+            return records
         self.store.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with open(self.store.root / LOCK, "a+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -165,18 +166,25 @@ class Work:
             return None
         return self._claims(self._records(), {vault}).get(vault)
 
-    def rows(self):
+    def rows(self, records=None, *, vault=None):
         """{vault: what the Vaults page shows of its work}."""
         service, found = self.service, {}
         if service is None:
             return found
-        for row in sorted(service.rows(), key=lambda row: (str(row.get("createdAt") or ""), row["slug"])):
+        if records is None:
+            records = self._records()
+        if vault is not None:
+            record = self._claims(records, {vault}).get(vault)
+            if not record:
+                return found
+            records = {record: records[record]}
+        for row in service.rows(records):
             vault = row.get("vault")
             if vault:
                 found.setdefault(vault, {
                     "id": row["slug"], "repos": row["repoNames"], "needsYou": row["needsYou"], "working": row["working"],
                     "runs": row["runCounts"]["total"], "updatedAt": row.get("updatedAt"), "done": bool(row.get("done")),
-                    **{key: row[key] for key in ("sidebar", "sprint", "logo", "icon")}})
+                    **{key: row[key] for key in ("sidebar", "sprint", "logo", "icon", "hue")}})
         return found
 
     def waiting(self):
@@ -199,6 +207,23 @@ class Work:
             if self.service is None or not self.service.works_in(path):
                 raise vault_store.invalid("Orc does not work in %s." % path)
         return list(dict.fromkeys(os.path.expanduser(path) for path in value))
+
+    def about_project(self, repos, name, say=""):
+        """The one project a vault is about, as {path, name}, or None: the only
+        repo it links, or the one of several that its name names. With none
+        linked it is the one of all the user's projects that its name, or what
+        it is ``say``ing it is for, plainly names."""
+        rows, linked = self.repos(), {os.path.realpath(os.path.expanduser(repo)) for repo in repos}
+        if linked:
+            rows = [row for row in rows if os.path.realpath(os.path.expanduser(row["path"])) in linked]
+            say = ""
+        return rows[0] if len(linked) == len(rows) == 1 else vault_brand.main_project(rows, name, say)
+
+    def project(self, vault):
+        """The project ``vault`` is about, of the repos it links, or None."""
+        repos = self.sources(vault)[0]
+        found = self.about_project(repos, self.store.name(vault)) if repos else None
+        return found and {**found, "path": os.path.realpath(os.path.expanduser(found["path"]))}
 
     def sources(self, vault):
         """What ``vault`` draws on: its repos, its runs newest first as

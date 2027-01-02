@@ -73,8 +73,9 @@ SHOWN_FILE_BYTES = 96 * 1024
 SECRET_NAME = re.compile(r"secret|credential|password|token|private[-_.]?key|id_(?:rsa|ed25519)|\.(?:pem|key|p12|pfx)$", re.I)
 
 # What the user can choose, with what a project starts with. `sidebar` and
-# `sprint` None mean they never said.
-CHOICES = {"sidebar": None, "sprint": None, "team": "", "icon": ""}
+# `sprint` None mean they never said. `hue` is the colour its logo shows most of,
+# in OKLCH degrees, or None for one that is nearly grey.
+CHOICES = {"sidebar": None, "sprint": None, "team": "", "icon": "", "hue": None}
 
 
 def portable(path) -> str:
@@ -95,6 +96,9 @@ def _checked(field, value):
     if field in ("sidebar", "sprint"):
         if type(value) is not bool:
             raise campaign_store.invalid("%s is on or off." % field.capitalize())
+    elif field == "hue":
+        if value is not None and not (type(value) is int and 0 <= value < 360):
+            raise campaign_store.invalid("A hue is 0 to 359.")
     elif not isinstance(value, str):
         raise campaign_store.invalid("%s is text." % field.capitalize())
     elif field == "team" and value and not TEAM.fullmatch(value):
@@ -150,17 +154,17 @@ class Store:
 
     def set_logo(self, project, png: bytes | None) -> dict:
         """Keep a logo, or go back to the project's own icon. `logo` counts up,
-        so a new one is never mistaken for the last."""
+        so a new one is never mistaken for the last, whose hue goes with it."""
         if png is not None and not (png.startswith(PNG) and len(png) <= LOGO_MAX_BYTES):
             raise campaign_store.invalid("A logo is a PNG of at most %d KB." % (LOGO_MAX_BYTES // 1024))
         with self._lock:
             path = self.folder(project) / LOGO
             if png is None:
                 path.unlink(missing_ok=True)
-                self._write_record(project, {"logo": 0})
+                self._write_record(project, {"logo": 0, "hue": None})
             else:
                 campaign_store._write_atomic(path, png)
-                self._write_record(project, {"logo": time.time_ns() // 1_000_000})
+                self._write_record(project, {"logo": time.time_ns() // 1_000_000, "hue": None})
         return self.record(project)
 
     def logo(self, project) -> str | None:

@@ -18,7 +18,6 @@ const viewed = (action, state) => state.view in viewsOf(action) ? state.view : O
 const isWatch = rule => rule.trigger.type === 'watch';
 // The first block may not move when it is the trigger's own, a vault's page or a webhook.
 export const pinned = rule => rule.trigger.type in github || isVault(rule) || isFixed(rule) || rule.actions[0]?.type === 'webhook' ? 1 : 0;
-export const lead = rule => 1 + rule.filters.length;
 // The runs worth going back to. A watch logs every check, and most saw nothing. The alert for what one look left is no run.
 const ran = rule => (rule.history || []).filter(row => row.status !== 'waiting' && !row.left);
 // The one shown until another is picked: the last that made something, whether or not what it wrote was sent.
@@ -148,8 +147,8 @@ function block(rule, data, state, key, index, row, after) {
     : hasMark(t) ? t : t === 'lifecycle' ? 'review' : 'clock';
   const open = state.at === key, moves = action && index >= pinned(rule);
   const shown = filter || ends ? '' : action ? inStack(rule, index, state, row) : output(rule, index, row);
-  return `<li class="block ${open ? 'picked' : ''} ${ends ? 'last' : ''}" data-block="${key}" data-name="${e(action?.name || key)}">${moves ? addAbove(rule, state, index, after) : ''}
-    <div class="block-head" data-lift><button class="pick-block" data-pick="${key}" aria-expanded="${open}"><span class="cell">${icon(mark)}</span>
+  return `<li class="block ${open ? 'picked' : ''} ${moves ? 'movable' : ''}" data-block="${key}" data-name="${e(action?.name || key)}">${moves ? addAbove(rule, state, index, after) : ''}
+    <div class="block-head"><button class="pick-block" data-pick="${key}" aria-expanded="${open}"><span class="cell">${icon(mark)}</span>
       <span class="block-copy"><strong>${e(title)}</strong><small>${e(setTo(rule, data, key))}</small></span></button>${moves ? GRIP : ''}</div>
     <div class="made" data-made="${action ? index : ''}">${shown}</div>
     <p class="lost-line" ${lost ? '' : 'hidden'}>${lost}</p></li>`;

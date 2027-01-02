@@ -2886,7 +2886,7 @@
       "method": "POST",
       "route": "/api/presence",
       "classification": "local-only",
-      "reason": "A window's focus beat, which holds Orc's own updates until nobody is using it; only an open page sends it."
+      "reason": "A window's focus and input beat, which holds Orc's own updates and a finished run's phone alert while somebody is using it; only an open page sends it."
     },
     {
       "method": "POST",
@@ -3097,6 +3097,7 @@
       "/assets/persona/merv/",
       "/assets/persona/pip.webp",
       "/assets/persona/sheila.png",
+      "/assets/persona/usage-sulk.webp",
       "/assets/runestone.webp",
       "/assets/theme-creator/agent-scene.webp",
       "/assets/theme-creator/send-offs.webp",
@@ -3160,6 +3161,7 @@
       "/notification-inbox.css",
       "/offline-ticket-page.js",
       "/offline.html",
+      "/opened-runs.css",
       "/orc-aliases.css",
       "/orchestrate.css",
       "/pair-viewer.css",
@@ -3168,6 +3170,7 @@
       "/pr-review",
       "/pr-round",
       "/project-home.css",
+      "/project-order.css",
       "/provider-usage.css",
       "/pull-request",
       "/pull-request/asset",

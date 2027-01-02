@@ -126,7 +126,7 @@ function doAllLabel(count) {
   return count === 2 ? 'Do both' : `Do all ${count}`;
 }
 
-const conversations = new Map(); // run id → { session, kept, shown, draft }
+const conversations = new Map(); // run id → { session, kept, shown, draft, data }
 const chatUrlOf = runId => `/runs/${encodeURIComponent(runId)}/qa/chat`;
 
 function sendLeave(runId) {
@@ -178,7 +178,9 @@ export function createGregChat({ runId, where, announce, perform = () => null, s
   const face = gregFace();
 
   const chat = {
-    data: null,          // the last answer from the server
+    // The last answer from the server. The page it is part of starts from the
+    // one it had, so the messages are there as it opens.
+    data: inline && shared.data || null,
     sending: null,       // the message on its way, shown before the server has it
     stopping: false,
     error: null,
@@ -266,7 +268,7 @@ export function createGregChat({ runId, where, announce, perform = () => null, s
 
   function apply(data) {
     const was = chat.data;
-    chat.data = data;
+    chat.data = shared.data = data;
     if (was?.working && !data.working) {
       const index = data.messages.length - 1;
       const last = data.messages[index];
@@ -359,7 +361,7 @@ export function createGregChat({ runId, where, announce, perform = () => null, s
       if (!response.ok) throw new Error('HTTP ' + response.status);
       chat.error = null;
       chat.cardErrors = {};
-      chat.data = { ...chat.data, messages: [], working: null, running: false };
+      chat.data = shared.data = { ...chat.data, messages: [], working: null, running: false };
       applied = ++seq;
       announce('Chat cleared.');
       await load();

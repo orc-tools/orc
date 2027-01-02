@@ -82,16 +82,8 @@
 .feedback-warn { color: var(--yellow-text); }
 .feedback-live { color: var(--red-text); }
 .feedback-list-empty { padding: 0 10px; }
-.feedback-show-hidden {
-  margin: 0 0 4px; padding: 4px 10px; border: 0; background: transparent;
-  color: var(--muted-strong); font: 400 12.5px/1.4 var(--orc-font-sans, Inter, system-ui, sans-serif);
-  cursor: var(--orc-cursor-pointer, pointer); text-align: left;
-}
-.feedback-show-hidden:hover { color: var(--heading); text-decoration: underline; }
-.feedback-show-hidden:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; border-radius: 4px; }
-.feedback-show-hidden[hidden] { display: none; }
 
-/* Two sections: recordings made in Orc, then Wispr Flow's, each its newest few. */
+/* Two sections: recordings made in Orc, then imports from Wispr Flow, each its newest few. */
 .feedback-section + .feedback-section { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--border); }
 .feedback-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 8px; padding: 0 10px; }
 .feedback-section-head h2 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--heading); }
@@ -140,13 +132,15 @@
 .feedback-link:hover:not([disabled]) { color: var(--heading); text-decoration: underline; }
 .feedback-link:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; border-radius: 4px; }
 .feedback-link[disabled] { color: var(--muted-strong); cursor: not-allowed; }
-.feedback-hidden-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
-.feedback-hidden-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
-}
-.feedback-hidden-meta { display: grid; gap: 2px; min-width: 0; }
-.feedback-hidden-title { font-weight: 600; color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feedback-source-row [data-feedback-wispr="import"] { margin-left: auto; }
+[data-wispr-import-search] { box-sizing: border-box; width: 100%; margin-top: 10px; }
+.feedback-import-list { list-style: none; margin: 10px 0 0; padding: 0; max-height: min(50vh, 385px); overflow-y: auto; }
+.feedback-import-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 4px 8px 0; }
+.feedback-import-row[hidden] { display: none; }
+.feedback-import-row + .feedback-import-row { border-top: 1px solid var(--border); }
+.feedback-import-row orc-button { flex: none; }
+.feedback-import-meta { display: grid; gap: 2px; min-width: 0; }
+.feedback-import-title { font-weight: 600; color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feedback-wispr-speaker { color: var(--accent-text); font-weight: 600; font-size: 0.93em; }
 .feedback-rename-form { display: grid; gap: 10px; }
 .feedback-rename-form .settings-hint { margin: 0; }

@@ -1,17 +1,15 @@
 // Waiting on you (#ready): the run after the slash first, then the longest
 // wait. A build carries its evidence and can be sent back or shipped here.
-import { $, announce, esc, runById, runs, runsLoaded, stampInSentence } from './core.js';
-import { isSettledByHand, projectIconHtml, syncSettledRuns } from './filters.js';
-import { runsWaitingOnYou } from './next-for-you.js';
+import { $, announce, esc, runById, runsLoaded, stampInSentence } from './core.js';
+import { projectIconHtml, syncSettledRuns } from './filters.js';
 import { longPage, openPairs, pairsChanged, sideLabels, WIDE_RATIO } from './picture-pairs.js';
 import { SLIDER_BUTTON, chooseSlider, mountSlide, sliderChosen } from './picture-slide.js';
 import { planPlain, planProjectName, planProjectPath } from './plan-model.js';
-import { markSeen, promptsFor } from './review-prompts.js';
+import { markSeen } from './review-prompts.js';
 import { openRunMenu } from './run-menu.js';
-import { nextAction, openQuestions } from './run-next-action.js';
-import { agentWorking, attentionDeferred, isMergeQueued, isOrchestrationWorker, prRepliesPending, shownManualSteps } from './run-presentation.js';
-import { carryNote, forgetNote, gateOf, noteBox, noteWords } from './run-prompts.js';
-import { offerScreens, proofHtml, READ_AGAIN_MS, readOffer, requestChanges, runTitle, SHIP_KEY, shipSays, shipShown, shipState, SHIP_SETTLE_MS } from './ship-offer.js';
+import { carryNote, forgetNote, noteBox, noteWords } from './run-prompts.js';
+import { offerScreens, proofHtml, READ_AGAIN_MS, readOffer, requestChanges, SHIP_KEY, shipSays, shipShown, shipState, SHIP_SETTLE_MS } from './ship-offer.js';
+import { waitingRows } from './waiting-runs.js';
 
 const READ_AT_ONCE = 4;
 const SEEN_MS = 1000;
@@ -30,30 +28,6 @@ let reading = 0;
 const current = () => entries.find(entry => entry.id === currentId);
 const drawn = () => entries.filter(entry => entry.row);
 const left = () => drawn().filter(entry => !entry.done);
-
-// A read PR can still need a reply or a push. Use the pop-ups' choices before
-// the browser removes dismissed ones, alongside the next-run shortcut's list.
-function waitingRows() {
-  const waiting = new Set(runsWaitingOnYou());
-  const rows = new Map();
-  for (const run of runs) {
-    const { id, meta } = run;
-    if (!meta || isSettledByHand(id) || isOrchestrationWorker(meta) || attentionDeferred(meta)) continue;
-    // Inline requests can be answered while the agent keeps working.
-    const questions = openQuestions(meta);
-    if (meta.pendingQuestion?.questions?.length && !questions.length && !meta.secretRequests) continue;
-    const asked = waiting.has(run) || questions?.length || meta.secretRequests;
-    if (!asked && (isMergeQueued(meta) || agentWorking(meta) || !(meta.prReview || meta.prFeedback || meta.manualSteps))) continue;
-    const prompts = promptsFor(run);
-    if (!asked && !prompts.some(prompt => !prompt.gate) && !prRepliesPending(meta)
-      && meta.prFeedback?.state !== 'awaiting-answers' && !shownManualSteps(meta, run.files)) continue;
-    const build = gateOf(run).find(prompt => prompt.gate === 'ship');
-    const action = nextAction(run, prompts, questions);
-    const since = Date.parse(action?.since || (build && meta.shipReadyAt)) || (run.mtime || 0) * 1000;
-    rows.set(id, { id, title: runTitle(run), prompts, action, since, version: build?.version });
-  }
-  return rows;
-}
 
 // ---------- reading ----------
 // Rows come in order, each once all before it have been read, so none is

@@ -11,7 +11,7 @@ export const SHORTCUT_IS_MAC = /mac|iphone|ipad/i.test(
 export const SHORTCUT_GROUPS = {
   Navigation: [
     { id: 'command-palette', label: 'Open the command palette', keys: ['Meta+K', 'Ctrl+K'], menu: 'commandPalette' },
-    { id: 'new-conversation', label: 'Start a new conversation', keys: ['Meta+N', 'Ctrl+N'], menu: 'newConversation' },
+    { id: 'new-conversation', label: 'Start a new run', keys: ['Meta+N', 'Ctrl+N'], menu: 'newConversation' },
     { id: 'search', label: 'Search runs', keys: ['/'] },
     { id: 'switch-computer', label: 'Switch computer', keys: [SHORTCUT_IS_MAC ? 'Alt+Tab' : 'Ctrl+Shift+L'] },
     { id: 'previous-laptop', label: 'Switch to the previous computer', keys: ['Mod+L'] },

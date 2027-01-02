@@ -28,6 +28,7 @@ import claude_accounts
 import codex_accounts
 import harness_accounts
 import headless_session
+import quick_claude
 
 from . import figma_design as design
 
@@ -147,6 +148,12 @@ def _said(output):
     return next((line[:200] for line in reversed(lines) if re.search(r"[A-Za-z]{3}", line)), "")
 
 
+class SignedOut(design.FigmaError):
+    """Claude has no sign-in for Figma. Another plugin can tell by ``signed_out``."""
+
+    signed_out = True
+
+
 class Logins:
     """The server's half: one sign-in at a time, and how it is going."""
 
@@ -191,6 +198,23 @@ class Logins:
             if server and connection(self.config_dir(), self.home, "claude", account) == "connected":
                 return account, server, listed[server]
         return claude_accounts.DEFAULT, "figma", {"type": "http", "url": MCP_URL}
+
+    def ask(self, tool, given, *, timeout, consequence, note=""):
+        """What one of Figma's tools answers, asked by Claude with the sign-in one of
+        its logins keeps. Claude is stopped before it reads the answer."""
+        account, server, config = self.reader()
+        try:
+            words, failed = quick_claude.fetch(server, config, tool, given, called="Figma", timeout=timeout,
+                                               env=claude_login(self.home, account), consequence=consequence, note=note)
+        except quick_claude.SignedOut:
+            self.lapse("claude", account)
+            raise SignedOut("Claude isn’t signed in to Figma. Connect Figma in Settings → Account & devices.") from None
+        except quick_claude.QuickError as error:
+            raise design.FigmaError(str(error)) from None
+        if failed:
+            why = next((line.strip() for line in words.splitlines() if line.strip()), "no reason given")[:300]
+            raise design.FigmaError(why if why.startswith("Figma") else "Figma said: " + why)
+        return words
 
     def lapse(self, agent, account):
         if connection(self.config_dir(), self.home, agent, account) == "connected":

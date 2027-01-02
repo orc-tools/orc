@@ -4,7 +4,7 @@
 // live. Only a press here opens the app.
 import { announce, CHAT_KEY, submitKey, versionedFileUrl } from './core.js';
 import { chatTabAvailable } from './chat-timeline.js';
-import { extraPictures, guidePosition, mediaSource, openQaWindow, outdated, qaAvailable, qaInPlace, qaTabView, walkthroughButtonHtml, walkthroughKey, walkthroughSlides } from './qa-launch.js';
+import { extraPictures, guidePosition, keepQaSummary, lastQaSummary, mediaSource, openQaWindow, outdated, qaAvailable, qaInPlace, qaTabView, walkthroughButtonHtml, walkthroughKey, walkthroughSlides } from './qa-launch.js';
 import { hasDescription } from './run-results.js';
 import { autoGrow } from './prompt-composer.js';
 import { createGregChat } from './qa-greg-chat.js';
@@ -14,6 +14,7 @@ import { ORC_WORDS, orcResult } from './qa-tester.js';
 import { escapeHtml as esc, inlineMarkdown as md } from './qa-step-text.js';
 import { qaToolsHtml } from './qa-tools.js';
 
+const LOADING_WORDS_MS = 400;
 const status = { pass: 'Passed', fail: 'Failed', skip: 'Skipped', running: 'Running' };
 const tone = value => value === 'pass' ? 'yes' : value === 'fail' ? 'no' : 'muted';
 const dot = '<i aria-hidden="true"></i>';
@@ -244,9 +245,9 @@ function stage(run, { steps, pictures, checks }, step, pair) {
 export function mountQa(run, container) {
   const root = document.createElement('div');
   root.className = 'run-qa';
-  root.innerHTML = '<div role="status">Loading QA…</div>';
+  root.innerHTML = '<div role="status"></div>';
   container.replaceChildren(root);
-  let data, current, signature, revision = 0, writing = false;
+  let data, current, signature, revision = 0, writing = false, missed = 0;
   const comparisons = new Map();
   let selected;
   // A run that could not be tested live yet stays on its guide when it can.
@@ -259,11 +260,24 @@ export function mountQa(run, container) {
   function message(text, error = false) {
     const el = get('[role=status]');
     el.textContent = text;
+    el.classList.remove('is-waiting');
     el.classList.toggle('no', error);
     if (error) el.scrollIntoView({ block: 'nearest' });
     else if (text) setTimeout(() => {
       if (el.textContent === text) el.textContent = '';
     }, 2500);
+  }
+  // The next read follows by itself, so a missed one never scrolls the page.
+  // One can be Orc restarting, so a second says so.
+  function missRead(reason) {
+    missed += 1;
+    if (missed < 2) return;
+    const el = get('[role=status]');
+    const text = data ? 'Updates interrupted. Showing the last steps. Retrying…' : `${reason || 'Could not load QA.'} Orc keeps trying.`;
+    if (el.textContent === text) return;
+    el.textContent = text;
+    el.classList.remove('is-waiting');
+    el.classList.add('no');
   }
   const draft = () => get('.note-form:not([hidden]) textarea');
   const reviewing = () => root.inert || draft() || get('dialog[open]') || [...root.querySelectorAll('video')].some(v => !v.paused);
@@ -294,6 +308,10 @@ export function mountQa(run, container) {
   // Greg answers what is typed under the question. Opening a tool or the steps
   // carries the conversation on in his card there.
   let greg = null, start = null;
+  const paintGreg = () => {
+    start.classList.toggle('talking', greg.talking());
+    greg.paint();
+  };
   const growBox = input => autoGrow(input, { maxHeight: 160 });
   function mountStart() {
     greg ??= createGregChat({
@@ -305,17 +323,14 @@ export function mountQa(run, container) {
       stepsChanged: () => refresh(),
       submits: submitKey,
       onInput: growBox,
-      onPaint: () => {
-        start.classList.toggle('talking', greg.talking());
-        greg.paint();
-      },
+      onPaint: paintGreg,
     });
     if (start) return;
     start = document.createElement('section');
     start.className = 'start';
     start.innerHTML = '<div class="choices"></div><div class="talk"></div><div class="saved"></div>';
     start.children[1].append(greg.messages, greg.form);
-    greg.paint();
+    paintGreg();
     greg.load();
     requestAnimationFrame(() => growBox(greg.input));
   }
@@ -393,6 +408,15 @@ export function mountQa(run, container) {
     }
   }
 
+  function show(next, always = false) {
+    const versions = next.pictures.map(p => [p.before, p.after].filter(Boolean).map(file => versionedFileUrl(run.id, file)));
+    const stamp = JSON.stringify([next, qaAvailable(run), offerWalkthrough(), run.meta.shotsStale, versions]);
+    const first = !data;
+    if (always || stamp !== signature) draw(next);
+    if (first) returnToLive();
+    signature = stamp;
+  }
+
   async function refresh(change) {
     if (writing || (!change && reviewing())) return;
     const mine = ++revision;
@@ -403,15 +427,12 @@ export function mountQa(run, container) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...change, step: current.id, hash: current.hash, view: 'summary' }),
       } : { cache: 'no-store' });
-      const next = await response.json();
+      const next = await response.json().catch(() => null);
       if (mine !== revision || !root.isConnected || (!change && reviewing())) return;
-      if (!response.ok) throw new Error(next.error || 'Could not load QA.');
-      const versions = next.pictures.map(p => [p.before, p.after].filter(Boolean).map(file => versionedFileUrl(run.id, file)));
-      const stamp = JSON.stringify([next, qaAvailable(run), offerWalkthrough(), run.meta.shotsStale, versions]);
-      const first = !data;
-      if (change || stamp !== signature) draw(next);
-      if (first) returnToLive();
-      signature = stamp;
+      if (!response.ok || !next) throw new Error(next?.error || '');
+      missed = 0;
+      keepQaSummary(run, next);
+      show(next, Boolean(change));
       if (change?.action === 'note') message(change.note.trim() ? 'Note saved.' : 'Note removed.');
       else if (change?.action === 'link-shot') {
         root.classList.remove('show-list');
@@ -421,7 +442,11 @@ export function mountQa(run, container) {
       else if (change) message(change.verdict ? 'Verdict saved.' : 'Marked untested.');
       else if (get('[role=status]').classList.contains('no')) message('');
     } catch (error) {
-      if (mine === revision) message(error.message || 'Could not load QA.', true);
+      if (mine !== revision) return;
+      // The browser's words for no answer ("Load failed") name nothing.
+      const reason = error instanceof TypeError ? '' : error.message;
+      if (change) message(reason || 'Could not save. Try again.', true);
+      else missRead(reason);
     } finally {
       if (mine === revision) writing = false;
     }
@@ -610,6 +635,15 @@ export function mountQa(run, container) {
     if (!document.hidden && root.getClientRects().length) await refresh();
     setTimeout(poll, 3000);
   }
+  const last = lastQaSummary(run);
+  if (last) show(last);
+  // A quick first read never shows its words.
+  else setTimeout(() => {
+    const status = get('[role=status]');
+    if (data || status.textContent) return;
+    status.classList.add('is-waiting');
+    status.textContent = 'Loading QA…';
+  }, LOADING_WORDS_MS);
   poll();
 }
 

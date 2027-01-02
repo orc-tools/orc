@@ -102,30 +102,14 @@ class WebSocket:
     """A WebSocket client over a Unix socket: one reader, any number of writers."""
 
     def __init__(self, path, resource, protocol, timeout=10):
+        from websocket_protocol import Protocol
+
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.send_lock = threading.Lock()
-        self.buffer = b""
-        self.closed = False
+        self.protocol = Protocol(self.sock.recv, self.sock.sendall)
         try:
             self.sock.settimeout(timeout)
             self.sock.connect(path)
-            key = base64.b64encode(os.urandom(16)).decode()
-            self.sock.sendall((
-                "GET %s HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: %s\r\n\r\n"
-                % (resource, key, protocol)).encode())
-            head = b""
-            while b"\r\n\r\n" not in head:
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    raise RexError("Rex closed the connection during its handshake")
-                head += chunk
-                if len(head) > 65536:
-                    raise RexError("Rex sent an oversized handshake")
-            head, self.buffer = head.split(b"\r\n\r\n", 1)
-            status = head.split(b"\r\n", 1)[0]
-            if b" 101 " not in status + b" ":
-                raise RexError("Rex refused the connection: %s" % status.decode("latin-1"))
+            self.protocol.upgrade(resource, protocol=protocol)
         except OSError as error:
             self.sock.close()
             raise RexError("Rex's server is not answering: %s" % error) from error
@@ -133,92 +117,33 @@ class WebSocket:
             self.sock.close()
             raise
 
-    def send(self, data, opcode=None):
-        if isinstance(data, str):
-            data, opcode = data.encode(), opcode or 0x1
-        opcode = opcode or 0x2
-        mask = os.urandom(4)
-        size = len(data)
-        if size < 126:
-            head = struct.pack("!BB", 0x80 | opcode, 0x80 | size)
-        elif size < 65536:
-            head = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, size)
-        else:
-            head = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, size)
-        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(data)) if size < 4096 else _mask(data, mask)
-        with self.send_lock:
-            if self.closed:
-                raise RexError("the connection to Rex is closed")
-            try:
-                self.sock.sendall(head + mask + masked)
-            except OSError as error:
-                raise RexError("lost the connection to Rex: %s" % error) from error
-
-    def _need(self, size):
-        while len(self.buffer) < size:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise EOFError
-            self.buffer += chunk
-        out, self.buffer = self.buffer[:size], self.buffer[size:]
-        return out
+    def send(self, data):
+        try:
+            self.protocol.send(data)
+        except OSError as error:
+            raise RexError("lost the connection to Rex: %s" % error) from error
 
     def recv(self):
-        """("text"|"binary", bytes) for a message, or ("close", code). Pings
-        are answered here; fragmented messages are joined."""
-        parts, kind = [], None
-        while True:
-            first, second = self._need(2)
-            size = second & 0x7F
-            if size == 126:
-                size = struct.unpack("!H", self._need(2))[0]
-            elif size == 127:
-                size = struct.unpack("!Q", self._need(8))[0]
-            if second & 0x80:
-                mask = self._need(4)
-                payload = _mask(self._need(size), mask)
-            else:
-                payload = self._need(size)
-            opcode = first & 0x0F
-            if opcode == 0x9:
-                try:
-                    self.send(payload, 0xA)
-                except RexError:
-                    pass
-                continue
-            if opcode == 0xA:
-                continue
-            if opcode == 0x8:
-                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
-                return "close", code
-            if opcode in (0x1, 0x2):
-                kind = "text" if opcode == 0x1 else "binary"
-            parts.append(payload)
-            if first & 0x80:
-                return kind or "binary", b"".join(parts)
+        """("text"|"binary", bytes) for a message, or ("close", code)."""
+        opcode, body = self.protocol.recv()
+        return opcode.name.lower(), body
 
     def close(self, code=1000):
-        with self.send_lock:
-            if self.closed:
-                return
+        # After welcome the socket has no timeout. A stalled writer must
+        # be interrupted by shutdown, not joined behind its send lock.
+        if self.protocol.lock.acquire(blocking=False):
             try:
-                self.sock.sendall(struct.pack("!BB", 0x88, 0x80 | 2) + b"\0\0\0\0" + struct.pack("!H", code))
+                self.sock.setblocking(False)
+                self.protocol.close(code)
             except OSError:
                 pass
-            self.closed = True
+            finally:
+                self.protocol.lock.release()
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         self.sock.close()
-
-
-def _mask(data, mask):
-    """XOR `data` with the four-byte `mask`, fast for large frames."""
-    if not data:
-        return b""
-    whole = (mask * (len(data) // 4 + 1))[:len(data)]
-    return (int.from_bytes(data, "big") ^ int.from_bytes(whole, "big")).to_bytes(len(data), "big")
 
 
 class Control:
@@ -357,7 +282,7 @@ class TerminalStream:
         raw = base64.urlsafe_b64decode(ticket["ticket"] + "=" * (-len(ticket["ticket"]) % 4))
         self.ws = WebSocket(control.path, "/api/data", TERMINAL_PROTOCOL)
         try:
-            self.ws.send(b"\x01" + raw, 0x2)
+            self.ws.send(b"\x01" + raw)
             kind, welcome = self.ws.recv()
             if kind == "close":
                 raise RexError("Rex closed the terminal's stream (%s)" % welcome)

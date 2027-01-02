@@ -356,7 +356,11 @@ class Service:
             scopes = cloudflare_link.SCOPES
             if action == "connect-vaults":
                 scopes += (cloudflare_link.VAULT_SCOPE,)
-            extra["signInUrl"] = link.start(scopes)
+            extra["signInUrl"] = link.start(
+                scopes,
+                reauth=link.signed_in(),
+                return_to="vaults" if action == "connect-vaults" else None,
+            )
         elif action == "disconnect":
             if not link.disconnect():
                 extra["warning"] = "Orc forgot the sign-in, but could not reach Cloudflare to end it there."
@@ -405,11 +409,12 @@ class Service:
             raise cloudflare_link.CloudflareError("Orc does not deploy that site.")
 
     def _callback(self, handler):
-        """Cloudflare's page comes back here, then on to Account & devices."""
+        """Cloudflare's page comes back here, then on to the screen that started it."""
         query = parse_qs(urlsplit(handler.path).query)
         onward = self.link().without_renewal(query)
         if not onward:
-            onward = self._settings_page(handler)
+            target = self.link().return_to(query)
+            onward = self._return_page(handler, target)
             if self.link().finish(query):
                 self.context.get("sign_in_finished", lambda: None)()
                 self._reset()
@@ -419,6 +424,12 @@ class Service:
     @staticmethod
     def _settings_page(handler):
         return "http://127.0.0.1:%d/#settings/account/cloudflare" % handler.server.server_address[1]
+
+    @classmethod
+    def _return_page(cls, handler, target):
+        if target == "vaults":
+            return "http://127.0.0.1:%d/#vaults/.new/cloudflare" % handler.server.server_address[1]
+        return cls._settings_page(handler)
 
     @staticmethod
     def _send_on(handler, onward):

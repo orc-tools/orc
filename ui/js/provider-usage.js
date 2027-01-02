@@ -5,12 +5,13 @@ import { prepareCreditSetup } from './secrets.js';
 import { newRequestId } from './request-id.js';
 import { GEAR_ICON, afterFirstPaint, esc, isOrcApp, isOtherComputerWindow } from './core.js';
 import { compactAge } from './filters.js';
-import { showToast } from './toast.js';
+import { showToast, toast } from './toast.js';
+import { usageSulkHtml } from './character-motion.js';
 import { harnessFor } from './harnesses.js';
 import { loadStyle } from './lazy-css.js';
 import { laptopLabel, laptops, readLinkedUsage, sidebarLaptop, sidebarLaptops } from './linked-runs.js';
 import { bindManualResets, manualExpiryText, manualResets, manualResetsClick, manualResetsHtml, manualResetsInput, manualResetsKey, manualResetsRevision, setRemindersOn } from './manual-resets.js';
-import { observeUsageForEarlyReset, startEarlyResetWatcher } from './early-reset-celebration.js';
+import { observeUsageWindows, startEarlyResetWatcher } from './early-reset-celebration.js';
 import {
   CORE_PROVIDERS, accountKey, batteryHtml, besideWindow, excludable, excluded, headlineWindow, isHeadline, isPluginRow,
   providerName, reportedWindows, rowLimits, usageColumns, usageLimits, windowKey, windowState,
@@ -354,7 +355,7 @@ function tooltipWindowHtml(provider, window, primary) {
   const state = level + (excluded(provider, window, excludedWindows) ? ' usage-tip-excluded' : '');
   return `<span class="usage-tip-window${primary ? ' usage-tip-primary' : ''}${state}"><span class="usage-tip-label">${esc(window.label)}</span>${passed
     ? `<span class="usage-tip-passed">${comma}reset passed; awaiting next check</span>`
-    : `${batteryHtml(remaining)}<span class="usage-tip-percent">${comma}${esc(left)}%<span class="sr-only"> left</span></span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
+    : `${batteryHtml(remaining)}<span class="usage-tip-percent">${comma}${esc(left)}% left</span><span class="usage-tip-reset">${comma}${esc(tooltipResetText(window.resetsAt))}</span>`}</span>`;
 }
 
 function mcpText(provider) {
@@ -1270,12 +1271,22 @@ async function refreshUsage(force = false, { fromTimer = false } = {}) {
       }
     }
     setRemindersOn(data.reminders);
+    const firstCheck = !providers;
     providers = next;
     preview = null;
     applyExcluded(data.excludedWindows);
     if (hiddenAt === hiddenRevision) applyHidden(data.hiddenUsage);
     if (autoRevision === autoResetRevision) applyAutoReset(data.codexAutoReset, data.codexAutoResets, data.claudeAutoResets);
-    observeUsageForEarlyReset(next, { excludedKeys: excludedWindows, providerName, signInOf: autoResetFor });
+    const exhausted = observeUsageWindows(next, { excludedKeys: excludedWindows, providerName, signInOf: autoResetFor });
+    // One reaction per live check, and none over Chat's own limit message.
+    const empty = exhausted.find(({ provider, win }) => visibleInSidebar(provider)
+      && Object.values(usageLimits(provider, excludedWindows, true)).includes(win));
+    if (!firstCheck && empty && !document.querySelector('.chat-row-launch .usage-sulk')?.getClientRects().length) {
+      const { provider, win } = empty;
+      const content = document.createElement('div');
+      content.innerHTML = usageSulkHtml();
+      toast(`${providerName(provider)} usage limit reached`, { description: `${win.label} · ${resetText(win.resetsAt)}`, content });
+    }
     failed = false;
     if (data.excludedWindows !== undefined) moveLegacyExcluded(data.excludedWindows);
   } catch (_) {

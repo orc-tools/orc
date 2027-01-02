@@ -1,6 +1,7 @@
 """Direct phone access. A scan pins the computer, never approves the phone.
 
-Use the linked computer's TLS identity but not its mutual trust or tunnels.
+Use the linked computer's TLS identity, when phones can read it, but not its
+mutual trust or tunnels.
 The only routes before local consent are the one-use scan and its status.
 Afterwards requests pass through the same restricted phone handler as Connect.
 """
@@ -55,6 +56,7 @@ class Listener(http_transfer.LoopbackHTTPServer):
 class Wifi:
     def __init__(self, root, link, handler, remote_prefix):
         self.devices = Path(root) / "connect/wifi-phones.json"
+        self.own_identity = [str(self.devices.with_name("wifi-identity" + end)) for end in (".crt", ".key")]
         self.link = link
         self.handler = connect_host.gateway(handler, remote_prefix)
         self.lock = threading.RLock()
@@ -92,6 +94,19 @@ class Wifi:
                 with contextlib.suppress(OSError):
                     socket.socket.shutdown(connection, socket.SHUT_RDWR)
 
+    def _identity(self):
+        """The linked computer's certificate, or a separate one when phones can't read it.
+
+        Linked laptops pin the first, so replacing it would break their links.
+        """
+        found = self.link.identity()
+        if peer_link.names_curve(found[2]):
+            return found
+        cert, key = self.own_identity
+        if not (Path(cert).is_file() and Path(key).is_file()):
+            peer_link.create_identity(cert, key, self.link.openssl)
+        return cert, key, Path(cert).read_text()
+
     def sync(self):
         with self.lock:
             self._expire()
@@ -107,12 +122,12 @@ class Wifi:
                 self.error = "Join a private Wi-Fi network on this computer and try again."
                 return
             try:
-                cert, key, pem = self.link.identity()
+                cert, key, pem = self._identity()
                 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 tls.minimum_version = ssl.TLSVersion.TLSv1_2
                 tls.load_cert_chain(cert, key)
                 server = Listener((address, PORT), self.handler)
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self.error = f"Couldn’t start Wi-Fi pairing: {exc}"
                 return
             server.tls = tls

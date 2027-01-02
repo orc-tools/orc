@@ -191,8 +191,10 @@
   pointer-events: none; overflow: hidden; container-type: size;
 }
 .alpenglow-landscape {
-  position: relative; display: block; height: 100%; transform-origin: 50% 30%;
-  background: var(--alpenglow-print) center bottom / 100% 100% no-repeat var(--bg);
+  position: relative; display: block; height: 100%; transform-origin: 50% 30%; background: var(--bg);
+}
+.alpenglow-print {
+  position: absolute; inset: 0; background: var(--alpenglow-print) center bottom / 100% 100% no-repeat;
 }
 .alpenglow-landscape::after {
   content: ""; position: absolute; aspect-ratio: 1; translate: 50% -50%;
@@ -358,7 +360,24 @@
 .alpenglow-star { display: var(--alpenglow-stars); position: absolute; translate: -50% -50%; opacity: .65; }
 .alpenglow-spark { animation: alpenglow-spark .82s ease-out both; }
 .alpenglow-breeze { display: none; position: absolute; inset: 0; }
+.alpenglow-lake {
+  position: absolute; right: 0; bottom: 0; width: 80%; height: 19.140625%; opacity: 0;
+}
+.alpenglow-aboard:not(.alpenglow-moving) .alpenglow-lake { display: none; }
+.alpenglow-lake.alpenglow-live { opacity: 1; }
+.alpenglow-lake.alpenglow-live ~ :is(.alpenglow-ripple, .alpenglow-reflection) { display: none; }
 .alpenglow-cel { position: absolute; background: var(--alpenglow-sheet) no-repeat; }
+.alpenglow-reflection {
+  background-image: var(--alpenglow-print);
+  mask-image: linear-gradient(transparent, black 22% 74%, transparent);
+}
+.alpenglow-ripple::after {
+  content: ""; position: absolute; left: 77%; top: 16%; width: 9%; height: 58%;
+  background:
+    radial-gradient(ellipse 34% 1.5px at 51% 62%, #fffad5 25%, transparent),
+    radial-gradient(ellipse 12% 1px at 18% 28%, #fffad5, transparent),
+    radial-gradient(ellipse 9% 1px at 92% 76%, #fffad5, transparent);
+}
 .alpenglow-flock { position: absolute; inset: 0; transform-origin: 88% 47%; }
 .alpenglow-fir { transform-origin: center bottom; }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
@@ -425,6 +444,7 @@
   .alpenglow-flock { animation: alpenglow-glide 24s linear -8s infinite; }
   .alpenglow-gull { animation: alpenglow-wing ease-in-out infinite; }
   .alpenglow-fir { animation: alpenglow-rustle ease-in-out infinite; }
+  .alpenglow-reflection { animation: alpenglow-reflection ease-in-out infinite; }
   .alpenglow-ripple { animation: alpenglow-ripple linear infinite; }
   .alpenglow-lamp { animation: alpenglow-lamplight ease-in-out infinite; }
   :root[data-alpenglow]:not([data-animations-off]) .alpenglow-left::before {
@@ -449,6 +469,10 @@
   :root[data-alpenglow]:not([data-animations-off]) .alpenglow-express { animation: alpenglow-cross 46s infinite; }
   :root[data-alpenglow]:not([data-animations-off]) .alpenglow-star { animation: alpenglow-shine ease-in-out infinite; }
   :root[data-alpenglow]:not([data-animations-off]) .alpenglow-steam { animation: alpenglow-steam 4.32s linear infinite; }
+  /* The Home switch lives on the prompt, beside the shared scenery. */
+  .alpenglow-scene:has(~ #new-view[data-home-still]:not([hidden])) .alpenglow-breeze { display: none; }
+  .alpenglow-scene:has(~ #new-view[data-home-still]:not([hidden])) *,
+  .alpenglow-scene:has(~ #new-view[data-home-still]:not([hidden])) .alpenglow-corridor::before,
   :root[data-alpenglow] .alpenglow-aboard:not(.alpenglow-moving) .alpenglow-viaduct *,
   :root[data-alpenglow] .alpenglow-aboard:not(.alpenglow-moving) .alpenglow-corridor::before {
     animation-play-state: paused;
@@ -508,11 +532,17 @@
   69% { transform: skewX(.63deg); }
   82% { transform: skewX(.57deg); }
 }
+@keyframes alpenglow-reflection {
+  0%, 100% { transform: translateX(var(--alpenglow-swell)) skewX(-9deg) scaleX(1.002); opacity: .9; }
+  27% { transform: translateX(0) skewX(6deg) scaleX(.992); opacity: .72; }
+  51% { transform: translateX(calc(-1 * var(--alpenglow-swell))) skewX(12deg) scaleX(1.003); opacity: .96; }
+  79% { transform: translateX(0) skewX(-4deg) scaleX(1.012); opacity: .57; }
+}
 @keyframes alpenglow-ripple {
-  0% { transform: translate(.55%, -.6%); opacity: 0; }
-  40% { opacity: .78; }
-  65% { opacity: .47; }
-  100% { transform: translate(-.65%, .9%); opacity: 0; }
+  0% { transform: translate(.75%, -12%) scaleX(1.012); opacity: 0; }
+  28% { opacity: .94; }
+  62% { opacity: .72; }
+  100% { transform: translate(-.85%, 17%) scaleX(.992); opacity: 0; }
 }
 @keyframes alpenglow-lamplight {
   0%, 63%, 100% { opacity: 0; }
@@ -562,18 +592,15 @@
   }
 }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
-  .alpenglow-landscape {
-    background: linear-gradient(var(--bg) 56%, transparent 69% 79%, var(--bg) 88%),
-      var(--alpenglow-print) center bottom / 100% 44% no-repeat var(--bg);
+  /* Fade the print and the moving brushstrokes together below the lake. */
+  .alpenglow-print {
+    top: 56%; mask-image: linear-gradient(transparent, black 29.55% 84%, transparent 94%);
   }
   .alpenglow-landscape::after { width: 34px; top: 33px; right: calc(15% + 17px); }
   :root[data-alpenglow] .nc-title { font-size: 22px; }
   :root[data-alpenglow] .nc-startbar:has(#nc-laptop[hidden]) .nc-title::before { height: 26px; margin: -34px auto 8px; }
   :root[data-alpenglow] #head h2 { font-size: 17px; }
   .alpenglow-viaduct { height: 17vh; }
-  .alpenglow-landscape .alpenglow-breeze {
-    top: 56%; mask-image: linear-gradient(transparent, black 29.55% 52.27%, transparent 72.73%);
-  }
   .alpenglow-viaduct::before { mask-image: linear-gradient(#000, transparent 40%); }
   .alpenglow-express { width: 110%; left: 40%; }
 }

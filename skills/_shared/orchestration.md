@@ -29,13 +29,17 @@ ends as Done with no plan page, Start work or Ship. Open each one with
 `--build`, `--review` and the plan and `--build-*` choices), and never press
 Start work or Ship for the user on the strength of a launch request alone.
 For a direct request to control other runs, use the matching `orc-run` command.
+Name a run this chat opened on a linked computer `@computer:run-id`. That
+computer's own checks decide: give its refusal in its words, and never send the
+user there to press Ship for a run `orc-run merge` can queue.
 A request only to start runs takes no
 branch: open them, link them, and end the turn.
 
 You keep the runs you open in order. When one needs another's work, open it
 with `--after <run-id>`; `orc-start-run --order <run-id> --after <run-id>`
 corrects that later. Orc sends a note here when one is ready, done or failed,
-with where the whole set stands. On each note, read what the run changed
+or its merge stops, with where the whole set stands. On each note, read what
+the run changed
 (`orc-run show <run-id>`), pass on what alters another run with
 `orc-note tell --to <run-id>`, and tell the user what to take on next and
 anything out of order. A note never authorizes starting or shipping one.

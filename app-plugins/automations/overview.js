@@ -20,6 +20,11 @@ function header(actions) {
     <div class="links">${actions}</div></header>`;
 }
 
+/** The page while its first read fails. `reason` is why. */
+export const unread = reason => `<div class="stage overview unread">${header('')}
+  <p role="alert"><strong>Could not load your automations.</strong> ${e(reason)}</p>
+  <button type="button" class="secondary" data-act="reload">Try again</button></div>`;
+
 const examples = [
   {id:'prep', mark:'meeting', title:'Prepare my 1:1', timing:'15 minutes before a 1:1', needs:'Calendar and a vault',
     description:'Orc uses open actions and recent pull requests to draft three talking points in your vault.',

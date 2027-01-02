@@ -1,9 +1,10 @@
-// orc-ui: Rail brand "About Orc" console readout popover (#rail-about).
-// Opens from #rail-brand in the left navigation rail, shows version, commit,
-// last updated timestamp, automatic updates state, and lets the reader check
-// for updates or trigger an available update.
+// orc-ui: the "About Orc" popover (#rail-about) and the badge on the Orc icon,
+// the one place Orc says it has a new version. It opens from #rail-brand in
+// the left navigation rail, or from the badge on the sidebar's logo where
+// there is no rail (phones and Focus mode). With no update news it shows the
+// version, commit, last updated time and automatic updates.
 
-import { $, esc } from './core.js';
+import { $, announce, esc } from './core.js';
 import { saveUiSetting } from './ui-setting.js';
 import { showToast } from './toast.js';
 import { loadStyle } from './lazy-css.js';
@@ -12,14 +13,24 @@ import { orcRegisterOverlayCloser } from './panel-navigation.js';
 import {
   checkForUpdates,
   desktopUpdateSnapshot,
+  installRelease,
   installUpdateNow,
-  openReleaseDialogFromAbout,
+  releaseInstallState,
   setDesktopAutoUpdate,
 } from './desktop-update.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const CHECK_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+const badgeIcon = (paths, width = 1.8) => `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const BADGE_ICONS = {
+  offer: badgeIcon('<path d="M8 3v8.5M4.2 8 8 11.8 11.8 8"/>', 2.2),
+  busy: '<span class="status-spinner" aria-hidden="true"></span>',
+  reload: badgeIcon('<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/>', 2),
+  failed: badgeIcon('<path d="M8 3.5v5M8 12v.1"/>', 2.4),
+  updated: badgeIcon('<path d="M3.5 8.4 6.6 11.5 12.5 5"/>', 2.2),
+};
+const SEEN_KEY = 'orc.releaseUpdate.dismissed';
 const CHEVRON_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>';
 
 // TESTABLE: rail about model
@@ -54,6 +65,14 @@ export function formatUpdatedAt(iso, now = Date.now()) {
   return { label, age };
 }
 
+// The record that the reader has seen "Orc updated itself to <version>".
+export const updatedKey = version => `${version}:updated`;
+
+// `news` is what the badge and the panel's headline say: an offer, an install
+// under way, a page left behind, a failure, or a release Orc installed by
+// itself. It is null when there is nothing to say. `notes` is the release
+// notes' address for "What's new", undefined for Orc's own Patch notes, and ''
+// for no second button.
 export function railAboutModel(update, uiState = {}, now = Date.now()) {
   const checking = Boolean(uiState.checking);
   const checkError = typeof uiState.checkError === 'string' ? uiState.checkError : '';
@@ -66,17 +85,30 @@ export function railAboutModel(update, uiState = {}, now = Date.now()) {
   const commit = shortCommit(update?.installedCommit);
   const updated = formatUpdatedAt(update?.updatedAt, now);
   const checkDisabled = !update || update?.canCheck === false;
+  const check = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
 
   let tone = 'ok';
   let statusLabel = 'Up to date';
   let busy = false;
   let note = '';
-  let action = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
+  let news = null;
+  let action = check;
+  const failure = (title, detail) => {
+    tone = 'bad';
+    statusLabel = 'Update failed';
+    news = { kind: 'failed', title, detail, notes: '' };
+  };
+  const offer = (title, detail, notes) => {
+    tone = 'warn';
+    statusLabel = 'Update ready';
+    news = { kind: 'offer', title, detail, notes };
+  };
 
   if (uiState.restartReady) {
     statusLabel = 'Updated';
-    note = 'Restart to use the new version.';
-    action = { kind: 'restart', label: 'Restart', disabled: false, spinner: false };
+    news = { kind: 'reload', title: 'Orc has updated',
+      detail: version === 'Unknown' ? 'Reload to use the new version.' : `Reload to use ${version}.`, notes: '' };
+    action = { kind: 'restart', label: 'Reload', disabled: false, spinner: false };
   } else if (checking) {
     tone = 'busy';
     statusLabel = 'Checking…';
@@ -86,52 +118,57 @@ export function railAboutModel(update, uiState = {}, now = Date.now()) {
     tone = 'busy';
     statusLabel = 'Updating…';
     busy = true;
-    note = release?.version
-      ? `Installing ${release.version}. Orc restarts by itself when it is done.`
-      : (update?.reason || 'Installing the update. Orc restarts by itself when it is done.');
+    news = { kind: 'busy', title: release ? `Updating to ${release.version}` : 'Updating Orc',
+      detail: 'Orc restarts by itself when it is done.', notes: '' };
     action = { kind: 'updating', label: 'Updating…', disabled: true, spinner: true };
   } else if (!update) {
     tone = 'muted';
     statusLabel = 'Loading…';
     action = { kind: 'check', label: 'Check for updates', disabled: true, spinner: false };
-  } else if (update?.canInstallNow) {
+  } else if (update.canInstallNow) {
     const failed = state === 'failed' || Boolean(installError);
-    tone = failed ? 'bad' : 'warn';
-    statusLabel = failed ? 'Update failed' : 'Update ready';
-    note = installError || update?.reason || (failed ? 'The last update failed.' : 'An update is ready to install.');
-    action = { kind: 'install-now', label: 'Update now', disabled: false, spinner: false };
+    if (failed) failure("Couldn't update", installError || update.reason || 'The last update failed.');
+    else offer('An update is ready', update.reason || 'Orc restarts by itself when it is done.');
+    action = { kind: 'install-now', label: failed ? 'Try again' : 'Update now', disabled: false, spinner: false };
   } else if (release) {
     const failed = releaseInstall.state === 'failed' || Boolean(installError);
-    tone = failed ? 'bad' : 'warn';
-    statusLabel = failed ? 'Update failed' : 'Update ready';
-    note = failed
-      ? (installError || releaseInstall.reason || `Couldn't update to ${release.version}.`)
-      : `Orc ${release.version} is available.`;
-    action = { kind: 'release', label: release.canInstall ? 'Update' : 'Download', disabled: false, spinner: false };
+    const label = !release.canInstall ? 'Download' : failed ? 'Try again' : 'Update';
+    action = { kind: 'release', label, disabled: false, spinner: false };
+    if (failed) {
+      failure(`Couldn't update to ${release.version}`, installError || releaseInstall.reason || 'The update did not finish.');
+    } else if (!release.canInstall) {
+      offer(`Orc ${release.version} is out`, "This copy can't update itself, so download the new installer.", '');
+    } else {
+      const then = release.auto ? 'It updates by itself once no run is working.' : 'Orc restarts by itself when it is done.';
+      offer(`Orc ${release.version} is out`, release.installed ? `You have ${release.installed}. ${then}` : then, release.url);
+    }
+    // Only the computer running Orc can install; anywhere else the press would be refused.
+    if (release.canInstall && update.canCheck === false) {
+      action = null;
+      news.detail = 'Update it from the computer that runs Orc.';
+    }
   } else if (checkError) {
     tone = 'bad';
     statusLabel = 'Check failed';
     note = checkError;
-    action = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
   } else if (state === 'failed' || state === 'refused') {
-    tone = 'bad';
-    statusLabel = 'Update failed';
-    note = installError || update?.reason || 'The last update failed.';
-    action = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
+    failure("Couldn't update", installError || update.reason || 'The last update failed.');
   } else if (state === 'blocked' || state === 'pending') {
     tone = 'warn';
     statusLabel = 'Update ready';
-    note = update?.reason || 'An update is waiting to install.';
-    action = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
+    note = update.reason || 'An update is waiting to install.';
   } else if (state === 'unknown') {
     tone = 'warn';
     statusLabel = 'Status unavailable';
-    note = update?.reason || '';
-    action = { kind: 'check', label: 'Check for updates', disabled: checkDisabled, spinner: false };
+    note = update.reason || '';
   } else if (installError) {
-    tone = 'bad';
-    statusLabel = 'Update failed';
-    note = installError;
+    failure("Couldn't update", installError);
+  }
+
+  const arrived = update?.releaseUpdated;
+  if (!news && !checking && !checkError && arrived?.version && uiState.seen !== updatedKey(arrived.version)) {
+    news = { kind: 'updated', title: `Updated to ${arrived.version}`, detail: 'Orc updated itself.', notes: arrived.url || '' };
+    action = null;
   }
 
   return {
@@ -142,18 +179,43 @@ export function railAboutModel(update, uiState = {}, now = Date.now()) {
     commit,
     updated,
     note,
+    news,
     autoUpdate: update?.autoUpdate,
     action,
   };
 }
 
+const spinnerOr = (action, icon = '') => (action.spinner ? '<span class="status-spinner" aria-hidden="true"></span>' : icon);
+
+const actionButtonHtml = (action, look, icon = '') => (action
+  ? `<button type="button" class="rail-about-btn ${look}" data-rail-about-action="${esc(action.kind)}"${action.disabled ? ' disabled' : ''}>${spinnerOr(action, icon)}${esc(action.label)}</button>`
+  : '');
+
+const PATCH_NOTES_HTML = () => `<a href="#changelog" class="rail-about-btn rail-about-btn-secondary" data-rail-about-close>Patch notes${CHEVRON_ICON}</a>`;
+
+const settingsRowHtml = model => `<div class="rail-about-sublink">
+        <orc-switch label="Automatic updates"${model.autoUpdate ? ' checked' : ''}${model.autoUpdate == null ? ' disabled' : ''}></orc-switch>
+        <a href="#settings/general" data-rail-about-close>Settings</a>
+      </div>`;
+
+function newsHtml(model) {
+  const { title, detail, notes } = model.news;
+  const second = notes === undefined ? PATCH_NOTES_HTML()
+    : notes ? `<a href="${esc(notes)}" class="rail-about-btn rail-about-btn-secondary" target="_blank" rel="noopener">What's new</a>` : '';
+  const buttons = actionButtonHtml(model.action, 'rail-about-btn-go') + second;
+  return `<header class="rail-about-news">
+      <h2 id="rail-about-title" class="rail-about-headline">${esc(title)}</h2>
+      <p class="rail-about-detail">${esc(detail)}</p>
+    </header>
+    ${buttons ? `<div class="rail-about-actions rail-about-news-actions">${buttons}</div>` : ''}
+    <footer class="rail-about-foot">${settingsRowHtml(model)}</footer>`;
+}
+
 export function railAboutHtml(model) {
+  if (model.news) return newsHtml(model);
   const commitHtml = model.commit ? `<span class="rail-about-val-dim mono" translate="no">${esc(model.commit)}</span>` : '';
   const ageHtml = model.updated.age ? `<span class="rail-about-val-dim">${esc(model.updated.age)}</span>` : '';
   const noteHtml = model.note ? `<p class="rail-about-note" role="status">${esc(model.note)}</p>` : '';
-  const leadIcon = model.action.spinner
-    ? '<span class="status-spinner" aria-hidden="true"></span>'
-    : model.action.kind === 'check' ? CHECK_ICON : '';
   return `<header class="rail-about-head">
       <span class="rail-about-lamp" aria-hidden="true"></span>
       <h2 id="rail-about-title" class="rail-about-title">/orc</h2>
@@ -178,13 +240,10 @@ export function railAboutHtml(model) {
     </div>
     <footer class="rail-about-foot">
       <div class="rail-about-actions">
-        <button type="button" class="rail-about-btn rail-about-btn-primary" data-rail-about-action="${esc(model.action.kind)}"${model.action.disabled ? ' disabled' : ''}>${leadIcon}${esc(model.action.label)}</button>
-        <a href="#changelog" class="rail-about-btn rail-about-btn-secondary" data-rail-about-close>Patch notes${CHEVRON_ICON}</a>
+        ${actionButtonHtml(model.action, 'rail-about-btn-primary', model.action.kind === 'check' ? CHECK_ICON : '')}
+        ${PATCH_NOTES_HTML()}
       </div>
-      <div class="rail-about-sublink">
-        <orc-switch label="Automatic updates"${model.autoUpdate ? ' checked' : ''}${model.autoUpdate == null ? ' disabled' : ''}></orc-switch>
-        <a href="#settings/general" data-rail-about-close>Settings</a>
-      </div>
+      ${settingsRowHtml(model)}
     </footer>`;
 }
 // END TESTABLE: rail about model
@@ -198,13 +257,59 @@ const uiState = {
 let wantOpen = false;
 let renderedHtml = '';
 let initialized = false;
+let opener = null;
+let announced = '';
+// `seen` hides the badge for a release Orc installed by itself. The open panel
+// keeps what it knew when it opened, so reading the news does not erase it.
+let seen = '';
+let openSeen = '';
+try { seen = localStorage.getItem(SEEN_KEY) || ''; } catch { /* remembered for this page only */ }
+
+function currentModel(seenKey) {
+  const posted = releaseInstallState();
+  return railAboutModel(desktopUpdateSnapshot(), {
+    ...uiState,
+    installing: uiState.installing || posted.posting,
+    installError: uiState.installError || posted.error,
+    restartReady: document.documentElement.hasAttribute('data-ui-stale'),
+    seen: seenKey,
+  });
+}
+
+// The badge on the rail's orc, and on the sidebar's logo where there is no rail.
+// Its styles load with the panel's, only once there is news.
+function renderBadge() {
+  const { news } = currentModel(seen);
+  const kind = news?.kind || '';
+  const label = news ? `About Orc: ${news.title}` : 'About Orc';
+  for (const badge of [$('rail-badge'), $('logo-update')]) {
+    if (!badge || badge.dataset.kind === kind) continue;
+    badge.dataset.kind = kind;
+    badge.innerHTML = BADGE_ICONS[kind] || '';
+    badge.hidden = true;
+    if (news) loadStyle('/rail-about.css').then(() => { badge.hidden = !badge.dataset.kind; });
+  }
+  for (const trigger of [$('rail-brand'), $('logo-update')]) {
+    trigger?.setAttribute('aria-label', label);
+    trigger?.setAttribute('title', label);
+  }
+  const key = news ? `${kind}:${news.title}` : '';
+  if (key && key !== announced) announce(news.title);
+  announced = key;
+}
+
+function markUpdatedSeen() {
+  const arrived = desktopUpdateSnapshot()?.releaseUpdated?.version;
+  if (!arrived || currentModel(openSeen).news?.kind !== 'updated') return;
+  seen = updatedKey(arrived);
+  try { localStorage.setItem(SEEN_KEY, seen); } catch { /* remembered for this page only */ }
+  renderBadge();
+}
 
 function renderRailAbout() {
   const panel = $('rail-about');
   if (!panel) return;
-  const model = railAboutModel(desktopUpdateSnapshot(), {
-    ...uiState, restartReady: !$('ui-stale').hidden,
-  });
+  const model = currentModel(openSeen);
   panel.dataset.tone = model.tone;
   if (model.busy) panel.setAttribute('data-busy', '');
   else panel.removeAttribute('data-busy');
@@ -225,45 +330,52 @@ function renderRailAbout() {
   }
 }
 
-function setRailAboutVisible(panel, brand, visible) {
+const TRIGGERS = ['rail-brand', 'logo-update'];
+
+function setRailAboutVisible(panel, visible) {
   panel.hidden = !visible;
-  brand?.setAttribute('aria-expanded', String(visible));
-  $('ui-stale').toggleAttribute('data-in-about', visible);
+  for (const id of TRIGGERS) $(id)?.setAttribute('aria-expanded', String(visible && opener?.id === id));
 }
 
 export function closeRailAbout(restoreFocus = false) {
   const panel = $('rail-about');
-  const brand = $('rail-brand');
   wantOpen = false;
   uiState.checkError = '';
   uiState.installError = '';
-  if (!panel || panel.hidden) {
-    brand?.setAttribute('aria-expanded', 'false');
-    return;
-  }
-  setRailAboutVisible(panel, brand, false);
-  if (restoreFocus && brand?.getClientRects().length) brand.focus();
+  if (!panel || panel.hidden) return;
+  setRailAboutVisible(panel, false);
+  renderBadge();
+  if (restoreFocus && opener?.getClientRects().length) opener.focus();
 }
 
-async function openRailAbout() {
+async function openRailAbout(trigger) {
   const panel = $('rail-about');
-  const brand = $('rail-brand');
-  if (!panel || !brand) return;
+  if (!panel) return;
   wantOpen = true;
+  opener = trigger;
+  openSeen = seen;
   window.dispatchEvent(new Event('orc-rail-about-open'));
   await loadStyle('/rail-about.css');
   if (!wantOpen) return;
   panel.tabIndex = -1;
   renderRailAbout();
-  setRailAboutVisible(panel, brand, true);
+  setRailAboutVisible(panel, true);
+  // WebKit can drop focus() on a panel it has not laid out since unhiding it.
+  panel.getClientRects();
   const primary = panel.querySelector('[data-rail-about-action]:not([disabled])');
   if (primary) primary.focus({ preventScroll: true });
   else panel.focus({ preventScroll: true });
+  markUpdatedSeen();
+}
+
+function refresh() {
+  renderBadge();
+  if (!$('rail-about').hidden) renderRailAbout();
 }
 
 async function handleAction(kind) {
   if (kind === 'restart') {
-    $('ui-stale-reload').click();
+    location.reload();
     return;
   }
   if (kind === 'check') {
@@ -271,28 +383,29 @@ async function handleAction(kind) {
     uiState.checking = true;
     uiState.checkError = '';
     uiState.installError = '';
-    renderRailAbout();
+    refresh();
     const result = await checkForUpdates();
     uiState.checking = false;
     uiState.checkError = result.ok ? (result.checkError || '') : (result.error || "Orc couldn't check for updates.");
-    renderRailAbout();
+    refresh();
     return;
   }
   if (kind === 'install-now') {
     if (uiState.installing) return;
     uiState.installing = true;
     uiState.installError = '';
-    renderRailAbout();
+    refresh();
     const error = await installUpdateNow();
     uiState.installing = false;
     if (error) uiState.installError = error;
-    renderRailAbout();
+    refresh();
     return;
   }
   if (kind === 'release') {
-    const brand = $('rail-brand');
-    closeRailAbout(false);
-    openReleaseDialogFromAbout(brand);
+    const { release } = desktopUpdateSnapshot() || {};
+    // Orc.app hands a script-opened window to the default browser.
+    if (release && !release.canInstall) window.open(release.url, '_blank', 'noopener');
+    else installRelease();
   }
 }
 
@@ -303,10 +416,12 @@ export function startRailAbout() {
   if (!brand || !panel) return;
   initialized = true;
 
-  brand.addEventListener('click', () => {
-    if (panel.hidden && !wantOpen) openRailAbout();
-    else closeRailAbout(false);
-  });
+  for (const id of TRIGGERS) {
+    $(id)?.addEventListener('click', event => {
+      if (panel.hidden && !wantOpen) openRailAbout(event.currentTarget);
+      else closeRailAbout(false);
+    });
+  }
 
   panel.addEventListener('change', async event => {
     if (!event.target.matches('orc-switch')) return;
@@ -342,29 +457,25 @@ export function startRailAbout() {
 
   document.addEventListener('pointerdown', event => {
     if (panel.hidden) return;
-    if (!panel.contains(event.target) && !brand.contains(event.target)) {
+    if (!panel.contains(event.target) && !TRIGGERS.some(id => $(id)?.contains(event.target))) {
       closeRailAbout(false);
     }
   });
 
-  new MutationObserver(() => {
-    if (!panel.hidden) renderRailAbout();
-  }).observe($('ui-stale'), { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(refresh)
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-ui-stale'] });
 
   window.addEventListener('orc-desktop-update', () => {
     const snap = desktopUpdateSnapshot();
     if (snap?.state === 'current' || snap?.state === 'installing') uiState.installError = '';
-    if (!panel.hidden) renderRailAbout();
+    refresh();
   });
   window.addEventListener('orc-versions-open', () => closeRailAbout(false));
 
-  const desktop = window.matchMedia(DESKTOP_MEDIA);
-  desktop.addEventListener('change', () => {
-    if (!desktop.matches) closeRailAbout(false);
-  });
-  new MutationObserver(() => {
-    if (document.documentElement.hasAttribute('data-focus-mode')) closeRailAbout(false);
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-focus-mode'] });
+  window.matchMedia(DESKTOP_MEDIA).addEventListener('change', () => closeRailAbout(false));
+  new MutationObserver(() => closeRailAbout(false))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-focus-mode'] });
 
   orcRegisterOverlayCloser('rail-about', () => closeRailAbout(false));
+  renderBadge();
 }

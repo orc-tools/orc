@@ -1,7 +1,7 @@
 # Shared: meeting prep runs
 
 A prep run writes one short flashcard that gets the user ready for one
-calendar meeting. Calendar's **Generate flashcard** button opens New
+calendar meeting. Calendar's **Make flashcard** button opens New
 conversation with the meeting attached, and the user's Start launches it. The
 server stamps `route: "meeting-prep"`, `source: "calendar"` and
 `sourceRef` (the meeting's key), titles the run `Prep: <meeting>`, and writes

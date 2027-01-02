@@ -1,9 +1,12 @@
 // One library across projects. Paste into All saves to collect, or straight
 // into a board to append frames without losing the originals.
 import { $, announce, esc, toast } from '/js/core.js';
+import { failureText } from '/js/dom-text.js';
 import { compactAge } from '/js/filters.js';
 import { SHEET_MEDIA } from '/js/layout-media.js';
+import { bindReorder } from '/js/reorder.js';
 import { SHORTCUT_IS_MAC } from '/js/shortcuts.js';
+import { hiddenNavIds, pluginButtonId, setPluginPinned, showNavItem } from '/js/sidebar-nav-prefs.js';
 import { ATTACH_ICON } from '/js/prompt-composer.js';
 import { API, brief, card, icons, isPost } from './cards.js';
 import { bindCapture, captureFile } from './capture.js';
@@ -30,7 +33,21 @@ function empty(board, picking, filtered, hasSaves) {
     <div>${board && hasSaves ? action('library', 'Choose from library', icons.arcade) : action('note', 'Write a note', icons.note)}${primary('files', 'Choose files')}</div>`;
 }
 
-export async function activate({ base, signal, commands, view: registerView, viewGroup, folder }) {
+// Link Arcade brought its own sidebar button before it was pinned like a vault.
+// Whoever used that one keeps it, in its place, as a pin.
+function keepButton() {
+  const OLD = 'link-arcade-btn', ORDER = 'orcSidebarFooterOrder', OPENED = 'orcViewGroupTab:link-arcade';
+  try {
+    const order = localStorage.getItem(ORDER) || '';
+    if (!localStorage.getItem(OPENED) && !order.includes(`"${OLD}"`)) return;
+    localStorage.removeItem(OPENED);
+    if (order) localStorage.setItem(ORDER, order.replace(`"${OLD}"`, `"${pluginButtonId(HASH)}"`));
+    if (hiddenNavIds().includes(OLD)) showNavItem(OLD);
+    else setPluginPinned(HASH, true);
+  } catch {}
+}
+
+export async function activate({ base, signal, commands, view: registerView, folder }) {
   if (window.ORC_INSTANCE?.remote) return;
   const style = document.createElement('link');
   style.rel = 'stylesheet';
@@ -60,7 +77,7 @@ export async function activate({ base, signal, commands, view: registerView, vie
         <option value="note">Notes</option><option value="markdown">Markdown</option><option value="file">Other files</option></orc-select>
     </div><div class="la-controls"></div></div>
     <div class="la-notice" role="status"></div>
-    <div class="la-scroll"><div class="la-empty is-waiting">Opening the library…</div>
+    <div class="la-scroll"><div class="la-empty"><p class="is-waiting">Opening the library…</p></div>
       <div class="la-wall" hidden></div><div class="la-more" hidden>${action('more', 'Show more saves')}</div></div>
     </div><aside class="la-chat" aria-label="Board chat" hidden></aside>`;
   $('settings-view').after(view);
@@ -118,7 +135,7 @@ export async function activate({ base, signal, commands, view: registerView, vie
   }
 
   function problem(error) {
-    if (!signal.aborted) toast(error.message, { tone: 'error' });
+    if (!signal.aborted) toast(failureText(error.message), { tone: 'error' });
   }
 
   function chat() {
@@ -299,7 +316,7 @@ export async function activate({ base, signal, commands, view: registerView, vie
       catchUp();
     } catch (error) {
       if (state) problem(error);
-      else el('.la-empty').innerHTML = `<p role="alert">${esc(error.message)}</p>${action('retry', 'Try again')}`;
+      else el('.la-empty').innerHTML = `<p role="alert">${esc(failureText(error.message))}</p>${action('retry', 'Try again')}`;
     } finally { schedule(); }
   }
 
@@ -418,30 +435,21 @@ export async function activate({ base, signal, commands, view: registerView, vie
 
   function endDrag() {
     delete view.dataset.moving;
-    el('.la-target')?.classList.remove('la-target');
     resumeRefresh();
   }
+  // Never capture a drag of our own image or source link as a new save.
   wall.addEventListener('dragstart', event => {
-    const entry = event.target.closest('article');
-    if (!entry || !arranging() || event.target.closest('a')) return event.preventDefault();
-    view.dataset.moving = entry.dataset.id;
-    event.dataTransfer.setData('text/plain', entry.dataset.id);
-    event.dataTransfer.effectAllowed = 'move';
+    if (!event.target.matches('.la-sequence > .la-card')) event.preventDefault();
   });
-  wall.addEventListener('dragover', event => {
-    if (!view.dataset.moving) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    const entry = event.target.closest('article');
-    el('.la-target')?.classList.remove('la-target');
-    if (entry && entry.dataset.id !== view.dataset.moving) entry.classList.add('la-target');
-  });
-  wall.addEventListener('dragend', endDrag);
-  wall.addEventListener('drop', event => {
-    if (!view.dataset.moving) return;
-    event.preventDefault();
-    move(view.dataset.moving, event.target.closest('article')?.dataset.id).catch(problem);
-    endDrag();
+  bindReorder(view, {
+    list: '.la-sequence', item: '.la-card', handle: '.la-open', touch: '.la-index', signal,
+    start(row) { view.dataset.moving = row.dataset.id; },
+    drop({ row, from, to }) {
+      if (arranging() && board.frames[from]?.id === row.dataset.id) {
+        move(row.dataset.id, board.frames[to]?.id).catch(problem);
+      }
+    },
+    finish: endDrag,
   });
 
   async function press(button) {
@@ -525,8 +533,7 @@ export async function activate({ base, signal, commands, view: registerView, vie
     for (const dialog of document.querySelectorAll('orc-dialog.la-dialog')) dialog.close();
   }
   registerView({ hash: HASH, wide: true, subroutes: true, show, hide });
-  viewGroup({ id: HASH, buttonId: 'link-arcade-btn', caption: 'Link Arcade',
-    tab: { id: HASH, label: 'Link Arcade', hash: HASH, subroutes: true, sectionId: view.id } });
+  keepButton();
   const refreshFolder = openFolder({ signal, folder });
   commands(() => [{ label: 'Open Link Arcade', sub: 'Saves and boards', keywords: ['inspiration', 'paste', 'links', 'moodboard', 'storyboard'],
     action: () => { location.hash = HASH; } }]);

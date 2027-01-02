@@ -14,7 +14,7 @@ import linked_launch
 import peer_link
 import staged_images
 
-from . import amp_headless, amp_report, amp_threads
+from . import amp_returns, amp_headless, amp_report, amp_threads
 
 BODY_LIMIT = linked_launch.BODY_LIMIT
 PROJECT_CHECK_SECONDS = 15
@@ -105,7 +105,10 @@ def _selection(service, harness, data, cwd, check):
     scope = hashlib.blake2s(json.dumps([account, repo, url, project, model, effort, fast]).encode(),
                             key=amp_threads.scope_key(service.context["config_dir"]())).hexdigest()
     flags = amp_headless.amp_flags(model, effort, fast)
-    return scope, [binary, "-ox", *(["--project", url] if url else []), *flags]
+    return scope, [binary, "-ox", *(["--project", url] if url else []), *flags], {
+        "origin": url, "projectId": project,
+        "account": hashlib.blake2s(account.encode(), key=amp_threads.scope_key(service.context["config_dir"]()),
+                                    digest_size=16).hexdigest()}
 
 
 def _receipt(thread):
@@ -126,7 +129,7 @@ def sent(config_dir):
     return found
 
 
-def _dispatch(service, data, argv, cwd, claim_guard):
+def _dispatch(service, data, argv, cwd, claim_guard, owner):
     config_dir = service.context["config_dir"]()
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or re.search(r"[\x00\ud800-\udfff]", prompt):
@@ -157,11 +160,15 @@ def _dispatch(service, data, argv, cwd, claim_guard):
     try:
         with claim_guard, path.open("x") as claim:
             claim.write(digest + "\n")
+            if owner:
+                amp_returns.reserve(config_dir, request_id, digest, project, owner)
     except FileExistsError:
         lines = path.read_text().splitlines()
         if lines and lines[0] != digest:
             raise ValueError("This send ID belongs to another draft. Check Amp first.")
-        if len(lines) > 1 and amp_headless.AMP_THREAD_ID.fullmatch(lines[1]):
+        if len(lines) == 3 and lines[0] == digest and amp_headless.AMP_THREAD_ID.fullmatch(lines[1]):
+            if owner and lines[2] == json.dumps(project):
+                amp_returns.reserve(config_dir, request_id, digest, project, owner)
             return _receipt(lines[1])
         raise ValueError(UNKNOWN)
     try:
@@ -185,14 +192,16 @@ def chat_runs(service, opener, repo, items, choices, claim_guard):
     if not isinstance(checked, dict) or not checked.get("scope"):
         raise ValueError("Amp did not confirm the project and account.")
     results = []
-    for task in items:
+    batch = str(uuid.uuid4())
+    for index, task in enumerate(items):
         # Reuse the composer's durable claim across both Chat routes, even if
         # the caller lost the reply or retries just part of a batch.
         identity = json.dumps(["orc-chat", opener, repo, task])
         draft = {**selection, "prompt": task, "attachments": [], "scope": checked["scope"],
                  "requestId": str(uuid.uuid5(uuid.NAMESPACE_URL, identity))}
         try:
-            result = request(service, draft, check=False, claim_guard=claim_guard(opener))
+            result = request(service, draft, check=False, claim_guard=claim_guard(opener),
+                             owner={"opener": opener, "batch": batch, "position": index})
             thread = result.get("id") if isinstance(result, dict) else None
             if (not isinstance(thread, str) or not amp_headless.AMP_THREAD_ID.fullmatch(thread)
                     or result != _receipt(thread)):
@@ -203,7 +212,7 @@ def chat_runs(service, opener, repo, items, choices, claim_guard):
     return results
 
 
-def request(service, data, *, check, claim_guard=None):
+def request(service, data, *, check, claim_guard=None, owner=None):
     ctx = service.context
     harness = harnesses.reader("amp")
     if (not service.allow_network or not harness or not ctx["is_enabled"]()
@@ -217,12 +226,15 @@ def request(service, data, *, check, claim_guard=None):
         raise ValueError("Send only the draft and its attachments to Amp.")
     try:
         with harness.account_access("launch"), tempfile.TemporaryDirectory() as cwd:
-            scope, argv = _selection(service, harness, data, cwd, check)
+            scope, argv, target = _selection(service, harness, data, cwd, check)
             if check:
                 return {"scope": scope}
             if data["scope"] != scope or not ctx["is_enabled"]():
                 raise ValueError("The account or project changed. Choose Amp again.")
-            result = _dispatch(service, data, argv, cwd, claim_guard or contextlib.nullcontext())
+            result = _dispatch(service, data, argv, cwd, claim_guard or contextlib.nullcontext(),
+                               {**owner, **target} if owner else None)
+        if owner:
+            service.context.get("invalidate_runs", lambda: None)()
         service.threads_dirty.set()
         return result
     except OSError:

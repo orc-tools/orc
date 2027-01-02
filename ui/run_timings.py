@@ -27,6 +27,10 @@ TERMINAL_STATUSES = frozenset({"merged", "merged-to-parent", "complete", "cancel
 BUDGET_SECONDS = 2.0
 CLAUDE_KINDS = tuple(b'"type":%s"%s"' % (gap, kind) for gap in (b"", b" ") for kind in (b"user", b"assistant", b"result"))
 CODEX_TURN_STARTS = frozenset({"task_started", "user_message"})
+CODEX_TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
+# Raise this when a fix changes Codex figures. Saved rows measured another way
+# are read again while their transcript lasts, and keep their figure after that.
+CODEX_MEASURE = 1
 
 _LOCK = threading.Lock()
 _STORE = RunStore(STORE_VERSION)
@@ -46,30 +50,30 @@ def _iso(seconds):
 
 
 def _claude_step(record, models, efforts):
-    """(counts, starts a turn) for one Claude-shaped record."""
+    """(counts, starts a turn, ends a turn) for one Claude-shaped record."""
     kind = record.get("type")
     if kind not in ("user", "assistant") or record.get("isSidechain"):
-        return False, False
+        return False, False, False
     message = record.get("message") if isinstance(record.get("message"), dict) else {}
     if kind == "assistant":
         model = message.get("model")
         # Claude Code writes a placeholder reply for an interrupted turn when
         # the session next resumes, which can be hours after the work stopped.
         if model == "<synthetic>":
-            return False, False
+            return False, False, False
         if isinstance(model, str) and model:
             models[model] += 1
         effort = run_chat.effort_level(record.get("effort"))
         if effort:
             efforts[effort] += 1
-        return True, False
+        return True, False, False
     content = message.get("content")
     answers_a_tool = isinstance(content, list) and any(
         isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
     # Hook feedback, skill text and a compaction summary arrive as user
     # records in the middle of a turn.
     injected = record.get("isMeta") is True or record.get("isCompactSummary") is True
-    return True, not answers_a_tool and not injected
+    return True, not answers_a_tool and not injected, False
 
 
 def _codex_step(record, models, efforts):
@@ -80,7 +84,8 @@ def _codex_step(record, models, efforts):
         effort = run_chat.effort_level(payload.get("effort"))
         if effort:
             efforts[effort] += 1
-    return True, record.get("type") == "event_msg" and payload.get("type") in CODEX_TURN_STARTS
+    event = payload.get("type") if record.get("type") == "event_msg" else None
+    return True, event in CODEX_TURN_STARTS, event in CODEX_TURN_ENDS
 
 
 class _Turns:
@@ -118,6 +123,7 @@ def measure(harness, path):
     efforts = collections.Counter()
     turns = _Turns()
     first = last = None
+    idle = False
     try:
         handle = run_chat._open_transcript(path)
     except OSError:
@@ -146,15 +152,18 @@ def measure(harness, path):
                 at = _seconds(record.get("timestamp"))
                 if at is None:
                     continue
-                counts, starts = step(record, models, efforts)
+                counts, starts, ends = step(record, models, efforts)
                 if not counts:
                     continue
                 if first is None:
                     first = at
+                # A resumed Codex chat writes settings before its turn starts,
+                # so the wait since the last turn can end on any record.
                 if starts:
                     turns.start()
-                elif last is not None and at > last:
+                elif not idle and last is not None and at > last:
                     turns.step(at - last)
+                idle = ends or (idle and not starts)
                 if last is None or at > last:
                     last = at
     except (OSError, EOFError):
@@ -217,11 +226,16 @@ def _row(run_id, meta, timing):
     }
 
 
+def _outdated(entry):
+    row = entry.get("row")
+    return isinstance(row, dict) and row.get("harness") == "codex" and entry.get("measured") != CODEX_MEASURE
+
+
 def _current(entry, meta_stamp, meta_age=None):
     """Whether a stored entry still holds, judged by stat alone: finding a
     transcript again globs every agent's sessions. A settled finished run
     skips even the transcript stat until its meta changes."""
-    if not isinstance(entry, dict) or entry.get("meta") != meta_stamp:
+    if not isinstance(entry, dict) or entry.get("meta") != meta_stamp or _outdated(entry):
         return False
     transcript = entry.get("transcript")
     if transcript is None:
@@ -278,12 +292,13 @@ def summary(runs_dir, usage_dir, read_meta, budget=BUDGET_SECONDS, clock=time.mo
                     transcript = _stamp(path) if path is not None else None
                     if transcript is None:
                         timing = _timing(old) if old else None
-                    elif old and entry.get("transcript") == transcript:
+                    elif old and entry.get("transcript") == transcript and not _outdated(entry):
                         timing = _timing(old)
                     else:
                         timing = measure(harness, path)
                     entry = {"meta": meta_stamp, "transcript": transcript,
-                             "row": _row(run_id, meta, timing) if timing else None}
+                             "row": _row(run_id, meta, timing) if timing else None,
+                             "measured": CODEX_MEASURE}
                 changed = changed or entry != stored.get(run_id)
             if watch is not None:
                 if entry is None or meta_age < SETTLE_AGE_SECONDS or entry.get("terminal") is False:

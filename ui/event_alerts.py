@@ -48,6 +48,10 @@ def push_gate(event, meta):
 # An alert's identity for a reply to a follow-up on a finished run.
 REPLY = ("reply-to-follow-up",)
 
+# While someone is at the computer, a finished run's phone alert waits this long
+# to be read there first. Input this recent counts as being there.
+HOLD_SECONDS = 120
+
 # What the user's own press leaves on a run that settles once it lands.
 SETTLE_PRESSES = ("settleAfterMerge", "settleAfterReview")
 
@@ -56,6 +60,14 @@ def has_finish_notice(event, meta):
     """The page says this ending itself, with Undo and the next run
     (ui/js/finish-notice.js)."""
     return event[0] in ("merged", "finished") and any(meta.get(mark) is True for mark in SETTLE_PRESSES)
+
+
+def only_finished(event, meta):
+    """Whether this alert says only that a run finished, with nothing left that
+    needs you: no steps to do, failed deploy or news on its pull request."""
+    return ((event[0] in ("finished", "merged", "answered") or event[1][:1] == REPLY)
+            and not any(visible and not key.startswith(run_unread.RESULT)
+                        for key, visible in run_unread.actions(meta, meta.get("status"))))
 
 
 def choices(config):
@@ -169,6 +181,7 @@ class Notifications:
         self.outbox = queue.Queue(maxsize=64)
         self.lock = threading.Lock()
         self.sending = False
+        self.input_at = self.phone_message_at = 0
 
     def observe(self, rows, settings, on_transition=None, listed=lambda _run_id: True,
                 settles=lambda _run_id, _meta: True, gate_pop_up=lambda _run_id, _meta: False):
@@ -207,7 +220,8 @@ class Notifications:
             message = "Replied" if event[0] == "attention" and event[1][:1] == REPLY else LABELS[event[0]]
             title, url = meta.get("title") or name, "#" + quote(name, safe="")
             if enabled:
-                pending.append((title, message, url, prompt or has_finish_notice(event, meta) and settles(name, meta)))
+                pending.append((title, message, url, prompt or has_finish_notice(event, meta) and settles(name, meta),
+                                only_finished(event, meta)))
             elif event[0] == "merged" or prompt:
                 # Linked computers choose whether to show these independently of local pop-ups.
                 self.remember(title, message, url)
@@ -215,8 +229,10 @@ class Notifications:
                                     if name in current}
         self.push_gates = {name: push for name, push in self.push_gates.items() if name in current}
         self.previous = current
-        for title, message, url, quiet in pending:
-            self.send(title, message, url, settings, quiet=quiet)
+        for title, message, url, quiet, can_wait in pending:
+            if not can_wait:
+                self._drop_held(url, time.time())  # This alert is newer news of the same run.
+            self.send(title, message, url, settings, quiet=quiet, can_wait=can_wait)
 
     def _read(self):
         if not self.path:
@@ -318,13 +334,15 @@ class Notifications:
                 state["marks"] = [(k, v) for i, (k, v) in enumerate(marks.items()) if k in keep or i >= len(marks) - 1000]
         self.broadcast({"type": "notification-inbox", "revision": state["revision"]})
 
-    def send(self, title, message, url, settings, detail="", quiet=False, design=None, ask=None, *, event_id=None):
+    def send(self, title, message, url, settings, detail="", quiet=False, design=None, ask=None, *, event_id=None,
+             can_wait=False):
         """``quiet`` goes to the bell's list with no pop-up on the page, which
         has one of its own for it. The phone is told either way. ``design`` is
         how somebody laid their automation's notification out (Automations'
         notices.py): the page draws it, and its ``phone``, when it has one,
         decides over Settings' switch. ``ask`` is the request for review whose
-        buttons its pop-up brings (ui/js/review-prompts.js)."""
+        buttons its pop-up brings (ui/js/review-prompts.js). ``can_wait`` lets
+        the phone's copy wait while somebody is at the computer."""
         event = {"type": "notification", "title": title, "message": message, "url": url}
         if detail:
             event["detail"] = detail
@@ -346,10 +364,78 @@ class Notifications:
         self.broadcast(event)
         if not phone:
             return
+        text = message + " " + detail if detail else message
+        if can_wait:
+            if settings.get("phoneHold") is not False and self._hold(title, text, url):
+                return
+            self._drop_held(url, time.time())  # This one replaces it.
+        self._push(title, text, url)
+
+    def note_presence(self, run_id, idle, phone):
+        """A page's beat: the run it shows and the seconds since its last input,
+        None before any. An open run on the computer counts as read only with
+        input since it finished, because a focused window can sit unattended."""
+        now = time.time()
+        if phone:
+            used = now
+        elif idle is None:
+            return
+        else:
+            used = now - idle
+            self.input_at = max(self.input_at, used)
+        if run_id:
+            self._drop_held("#" + quote(run_id, safe=""), used)
+
+    def note_phone_message(self):
+        """Somebody wrote from a phone, so they left the computer until it is used again."""
+        self.phone_message_at = time.time()
+
+    def _hold(self, title, text, url):
+        now = time.time()
+        if self.input_at <= max(now - HOLD_SECONDS, self.phone_message_at):
+            return False
+        try:
+            # Kept on disk: leaving the computer is also when Orc restarts to update.
+            with self._edit() as state:
+                held = {row["url"]: row for row in state.get("held", [])}
+                # A run that finishes again unread keeps the first alert's time.
+                due = held[url]["due"] if url in held else now + HOLD_SECONDS
+                held[url] = dict(title=title, text=text, url=url, at=now, due=due)
+                state["held"] = list(held.values())
+        except (OSError, ValueError) as error:
+            print("Orc could not hold a phone alert: %s" % error, file=sys.stderr)
+            return False
+        return True
+
+    def _take_held(self, wanted):
+        """Remove and return the held alerts ``wanted`` picks. Another Orc
+        process can share the file, and only the one that removes a row sends it."""
+        if not any(map(wanted, self._read().get("held", []))):
+            return []
+        with self._edit() as state:
+            held = state.get("held", [])
+            state["held"] = [row for row in held if not wanted(row)]
+        return [row for row in held if wanted(row)]
+
+    def _drop_held(self, url, seen_at):
+        try:
+            self._take_held(lambda row: row["url"] == url and row["at"] <= seen_at)
+        except (OSError, ValueError) as error:
+            print("Orc could not drop a held phone alert: %s" % error, file=sys.stderr)
+
+    def release_held(self, settings):
+        """Send the held alerts nobody read in time. The watch loop calls this."""
+        now = time.time()
+        # A clock that moved back must not hold an alert for longer.
+        for row in self._take_held(lambda row: not 0 < row["due"] - now <= HOLD_SECONDS):
+            if settings.get("phone") is True:
+                self._push(row["title"], row["text"], row["url"])
+
+    def _push(self, title, text, url):
         # Network calls must never hold a vault's build lock or delay the next run scan.
         with self.lock:
             try:
-                self.outbox.put_nowait((title, message + " " + detail if detail else message, url))
+                self.outbox.put_nowait((title, text, url))
             except queue.Full:
                 print("Orc phone notifications are backed up. Dropped an alert.", file=sys.stderr)
                 return

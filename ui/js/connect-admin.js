@@ -19,14 +19,14 @@ const REFRESH_MS = 20_000;
 
 const ACTIVE = new Set(['active', 'claimed']);
 const SENT = {
-  queued: ['Sending', 'wait'], sending: ['Sending', 'wait'], failed: ['Not delivered', 'bad'],
-  invited: ['Invited', 'wait'], awaiting_sign_in: ['Waiting for sign-in', 'wait'],
+  queued: ['Setting up', 'wait'], sending: ['Setting up', 'wait'], failed: ['Not set up', 'bad'],
+  invited: ['Waiting for sign-in', 'wait'], awaiting_sign_in: ['Waiting for sign-in', 'wait'],
 };
 const CLOSED = { declined: 'Declined', closed: 'Closed', withdrawn: 'Withdrawn', revoked: 'Revoked', expired: 'Expired' };
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const both = words => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0];
 function routeText(grant, { orgs = [], accounts = [] }) {
-  if (grant.route !== 'org' && !grant.githubId) return 'Invited by email';
+  if (grant.route !== 'org' && !grant.githubId) return 'Approved email';
   const login = grant.route === 'org' ? orgs.find(({ id }) => id === grant.orgId)?.login : accounts.find(({ id }) => id === grant.githubId)?.login;
   return `${grant.route === 'org' ? 'Joined through GitHub' : 'Allowed GitHub account'}${login ? ` (${login})` : ''}`;
 }
@@ -154,21 +154,21 @@ const SECTION_HTML = {
       actions: ui.button('approve', 'Approve', { id: row.id, name: row.email, busy: 'Approving…', primary: true })
         + ui.button('decline', 'Decline', { id: row.id, name: row.email, busy: 'Declining…' }),
     }));
-    return card('Requests', `<p class="settings-hint" tabindex="-1">Approving sends an invitation to that address. The address is unverified until the person accepts it.</p>
+    return card('Requests', `<p class="settings-hint" tabindex="-1">Approving lets that address sign in straight away. Orc sends no email, so tell the person yourself. The address is unverified until they sign in.</p>
       ${ui.note('requests')}
       ${waiting.length ? connectList(waiting) : `<p class="settings-hint">${requests ? 'No requests waiting.' : `Email requests are off. Turn them on in <a href="${sectionHash('rules')}">Access rules</a>.`}</p>`}`)
-      + card('Sent invitations', `${ui.note('sent')}${sent.length ? connectList(sent.map(grant => connectRow({
+      + card('Waiting for sign-in', `${ui.note('sent')}${sent.length ? connectList(sent.map(grant => connectRow({
         name: grant.email, state: connectState(...SENT[grant.status]), facts: [routeText(grant, data.access)], error: grant.error,
-        actions: (grant.error || grant.status === 'failed' ? ui.button('retry', 'Send again', { id: grant.id, name: grant.email, busy: 'Sending…' }) : '')
+        actions: (grant.error || grant.status === 'failed' ? ui.button('retry', 'Try again', { id: grant.id, name: grant.email, busy: 'Trying…' }) : '')
           + ui.button('withdraw', 'Withdraw', { id: grant.id, name: grant.email, busy: 'Withdrawing…' }),
-      }))) : '<p class="settings-hint">No invitations are waiting to be accepted.</p>'}
+      }))) : '<p class="settings-hint">Everyone you let in has signed in.</p>'}
       ${closed.length ? `<details${historyOpen ? ' open' : ''}><summary data-action="history">${plural(closed.length, 'closed invitation')}</summary>${connectList(closed.map(grant =>
         connectRow({ name: grant.email, state: connectState(CLOSED[grant.status]), facts: [routeText(grant, data.access)] })))}</details>` : ''}`)
       + card('Alerts on this machine', ui.switch('alerts', 'Tell me about new requests', !alertsMuted(), 'Only changes alerts in Orc on this machine. Requests still arrive here.'));
   },
   rules() {
     const list = allowed(data.access);
-    return card('Allowed on GitHub', `<p class="settings-hint" tabindex="-1">Add people and whole organizations by name. They choose Check GitHub in Orc and get an invitation by email, without waiting for you. Someone who leaves an organization loses the access it gave.</p>
+    return card('Allowed on GitHub', `<p class="settings-hint" tabindex="-1">Add people and whole organizations by name. They sign in to Orc Connect with GitHub and are in, with no invitation to accept. Someone who leaves an organization loses the access it gave.</p>
       <form class="connect-part" data-allow novalidate>
         <label>GitHub username or organization<input data-allow-login autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" value="${esc(draft)}"></label>
         <div class="connect-line">${ui.button('allow', 'Allow', { name: 'on GitHub', busy: 'Looking up…', submit: true })}${ui.note('allowed')}</div>
@@ -281,13 +281,13 @@ async function allow() {
       heading: `Allow ${name}?`, ok: 'Allow', danger: false,
       picture: `https://avatars.githubusercontent.com/u/${encodeURIComponent(account.id)}?s=96`,
       text: account.org ? `Every active member of ${who} can join this Connect service with GitHub. The organization may have to approve Connect’s GitHub app first.`
-        : `${who} can join this Connect service with GitHub. Connect then emails an invitation to the address on that account.`,
+        : `${who} can join this Connect service with GitHub, using the primary email address on that account.`,
     });
     if (!sure) return '';
     await connectApi('/access/allow', { id: account.id, login: account.login });
     stopTyping();
     await read();
-    return `${name} is allowed. ${account.org ? 'Its members' : 'They'} can choose Check GitHub in Orc.`;
+    return `${name} is allowed. ${account.org ? 'Its members' : 'They'} can sign in to Orc Connect with GitHub now.`;
   } catch (error) {
     field.focus();
     throw error;
@@ -318,10 +318,10 @@ const BUTTONS = {
   refresh: () => ({ work: read }),
   allow: () => ({ at: 'allowed', work: allow, doing: 'Looking up that name…', failed: () => {} }),
   remove: id => ({ at: 'allowed', work: () => remove(allowed(data.access).find(entry => entry.id === id)) }),
-  approve: id => ({ at: 'requests', work: change('approve', { id }), done: `Approved ${request(id)}. Their invitation is on its way.` }),
+  approve: id => ({ at: 'requests', work: change('approve', { id }), done: `Approved ${request(id)}. They can sign in with that address now. Let them know.` }),
   decline: id => ({ at: 'requests', work: change('decline', { id }), done: `Declined ${request(id)}. They are not told.` }),
-  retry: id => ({ at: 'sent', work: change('retry', { id }), done: 'Sending the invitation again.' }),
-  withdraw: id => ({ at: 'sent', work: change('withdraw', { id }), done: 'Invitation withdrawn. Its link no longer works.' }),
+  retry: id => ({ at: 'sent', work: change('retry', { id }), done: 'Setting up their account again.' }),
+  withdraw: id => ({ at: 'sent', work: change('withdraw', { id }), done: 'Withdrawn. They can no longer join with it.' }),
   suspend: id => ({ at: 'people', work: change('suspend', { id }), done: `${person(id).email} is suspended.` }),
   resume: id => ({ at: 'people', work: change('resume', { id }), done: `${person(id).email} can use Connect again.` }),
   revoke: id => ({ at: 'people', work: () => revoke(person(id)) }),

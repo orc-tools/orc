@@ -7,10 +7,8 @@
 // `placement` is 'below-end' (under the control, right-aligned, as the
 // Settings header needs) or 'above' (centred over it, flipping below when
 // there is no room, as the composer at the foot of the page needs).
-const GAP = 9;
-const EDGE = 8;
-const RIGHT_OVERHANG = 8;
-const ARROW_MARGIN = 14;
+import { autoUpdate } from '../vendor/orc-ds.min.js';
+import { placeTip } from './floating.js';
 
 const STYLES = `
   .control-tooltip {
@@ -45,7 +43,7 @@ const STYLES = `
     content: "";
     position: absolute;
     top: -5px;
-    left: calc(var(--arrow-x, 50%) - 4.5px);
+    left: calc(var(--arrow-at, 50%) - 4.5px);
     width: 9px;
     height: 9px;
     box-sizing: border-box;
@@ -109,7 +107,6 @@ export class ControlTooltip {
     this._focused = false;
     this._dismissed = false;
     this._pointerDown = false;
-    this._listenersBound = false;
 
     const doc = root.ownerDocument || root;
     this.doc = doc;
@@ -213,13 +210,16 @@ export class ControlTooltip {
     if (typeof tip.showPopover === 'function' && !tip.matches(':popover-open')) {
       try { tip.showPopover(); } catch {}
     }
-    this.position();
-    this._bindOpenListeners();
+    if (this.stopPositioning) return this.position();
+    this.doc.addEventListener('keydown', this._onDocumentKeydown, true);
+    this.stopPositioning = autoUpdate(this.anchor, tip, () => this.position());
   }
 
   hide() {
     const tip = this.el;
-    this._unbindOpenListeners();
+    this.stopPositioning?.();
+    this.stopPositioning = null;
+    this.doc.removeEventListener('keydown', this._onDocumentKeydown, true);
     tip.removeAttribute('data-open');
     if (typeof tip.hidePopover === 'function' && tip.matches(':popover-open')) {
       try { tip.hidePopover(); } catch {}
@@ -227,32 +227,9 @@ export class ControlTooltip {
   }
 
   position() {
-    const tip = this.el;
-    const win = this.doc.defaultView;
-    if (!win) return;
-    const at = this.anchor.getBoundingClientRect();
-    if (!at.width && !at.height) {
-      this.hide();
-      return;
-    }
-    const box = tip.getBoundingClientRect();
-    const vw = win.innerWidth || this.doc.documentElement.clientWidth;
-    const vh = win.innerHeight || this.doc.documentElement.clientHeight;
-    const maxLeft = Math.max(EDGE, vw - EDGE - box.width);
-    const center = at.left + at.width / 2;
-    const preferredLeft = this.placement === 'above' ? center - box.width / 2 : at.right + RIGHT_OVERHANG - box.width;
-    const left = Math.max(EDGE, Math.min(preferredLeft, maxLeft));
-    const above = at.top - GAP - box.height;
-    const below = at.bottom + GAP;
-    const onTop = this.placement === 'above' ? above >= EDGE || below + box.height > vh - EDGE : false;
-    const top = onTop
-      ? Math.max(EDGE, above)
-      : Math.max(EDGE, Math.min(below, Math.max(EDGE, vh - EDGE - box.height)));
-    const arrowX = Math.max(ARROW_MARGIN, Math.min(center - left, Math.max(ARROW_MARGIN, box.width - ARROW_MARGIN)));
-    tip.dataset.side = onTop ? 'top' : 'bottom';
-    tip.style.left = `${Math.round(left)}px`;
-    tip.style.top = `${Math.round(top)}px`;
-    tip.style.setProperty('--arrow-x', `${Math.round(arrowX * 2) / 2}px`);
+    if (!this.anchor.getClientRects().length) return this.hide();
+    if (this.placement === 'above') placeTip(this.anchor, this.el, 'top', 9);
+    else placeTip(this.anchor, this.el, 'bottom-end', { mainAxis: 9, crossAxis: 8 });
   }
 
   _onDocumentKeydown = event => {
@@ -260,30 +237,6 @@ export class ControlTooltip {
     this._dismissed = true;
     this.hide();
   };
-
-  _onViewportChange = () => {
-    if (this.isOpen()) this.position();
-  };
-
-  _bindOpenListeners() {
-    if (this._listenersBound) return;
-    this._listenersBound = true;
-    const win = this.doc.defaultView;
-    this.doc.addEventListener('keydown', this._onDocumentKeydown, true);
-    win?.addEventListener('scroll', this._onViewportChange, { passive: true, capture: true });
-    win?.addEventListener('resize', this._onViewportChange, { passive: true });
-    win?.addEventListener('hashchange', this._onViewportChange);
-  }
-
-  _unbindOpenListeners() {
-    if (!this._listenersBound) return;
-    this._listenersBound = false;
-    const win = this.doc.defaultView;
-    this.doc.removeEventListener('keydown', this._onDocumentKeydown, true);
-    win?.removeEventListener('scroll', this._onViewportChange, { capture: true });
-    win?.removeEventListener('resize', this._onViewportChange);
-    win?.removeEventListener('hashchange', this._onViewportChange);
-  }
 }
 
 // The composer's round launch toggles: the whole host takes the pointer and

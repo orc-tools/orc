@@ -434,6 +434,21 @@ a.am-btn { text-decoration: none; }
 .am-btn.ghost:hover { background: var(--accent-soft); color: var(--heading); }
 .am-btn:disabled { opacity: .55; cursor: not-allowed; }
 
+/* Save a pasted API key before it reaches the draft. Its footer is .ts-footer. */
+#pasted-secret-dialog { --orc-dialog-max-width: 520px; }
+#pasted-secret-dialog [hidden] { display: none; }
+#pasted-secret-dialog [slot=description]:focus { outline: none; }
+.ps-keys { display: grid; gap: 14px; }
+.ps-keys > div {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 12px;
+}
+.ps-keep { display: block; max-width: 240px; margin-top: 14px; }
+.ps-keys orc-input::part(input) { font-family: var(--orc-font-mono); }
+.ps-keys code { padding-bottom: 9px; color: var(--muted-strong); font: 13px/1.5 var(--orc-font-mono); }
+.ps-keys p, .ps-keys orc-checkbox { grid-column: 1 / -1; margin: 0; }
+.ps-keys p { color: var(--red-text); font-size: 13px; line-height: 1.5; }
+.ps-keys p:empty { display: none; }
+
 /* Review a log outside the composer before adding selected clues. */
 .ts-summary button {
   display: inline-flex; align-items: center; gap: 5px; flex: none;

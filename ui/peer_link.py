@@ -53,6 +53,7 @@ TUNNEL_IDLE = 3600
 # fingerprint, which is also what its Bonjour advert carries.
 ID_LENGTH = 16
 SNI_SUFFIX = ".orc-link"
+NAMED_P256 = bytes.fromhex("06082a8648ce3d030107")  # the curve's OID, DER encoded
 VIA_CODE, VIA_CONNECT, VIA_GITHUB = "code", "connect", "github"
 # Where state.json keeps the certificates each kind of account vouches for.
 # GitHub is the sign-in through a personal Worker, from before Orc Connect.
@@ -64,6 +65,10 @@ CODE_PEER_UNTRUSTED = "peer_untrusted"
 PHONE_CAPABILITY = "phoneVia"
 DRAFT_ATTACHMENTS_CAPABILITY = "draftAttachments"
 DATA_KEY_CAPABILITY = "dataKey"
+# Chats on a linked computer can control the runs they opened here
+# (ui/linked_control.py). The number is the protocol this Orc speaks.
+RUN_CONTROL_CAPABILITY = "runControls"
+RUN_CONTROL_PROTOCOL = 1
 
 
 class LinkError(Exception):
@@ -82,6 +87,33 @@ def clean_name(value):
 
 def fingerprint(pem):
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def names_curve(pem):
+    """Whether a certificate names its P-256 curve instead of spelling the numbers out."""
+    return NAMED_P256 in ssl.PEM_cert_to_DER_cert(pem)
+
+
+def create_identity(cert, key, openssl=None):
+    """Write a self-signed P-256 certificate and its key.
+
+    macOS's LibreSSL spells the curve out unless told to name it, and Apple's
+    TLS refuses such a certificate, so no iPhone could connect.
+    """
+    tool = openssl or shutil.which("openssl") or "/usr/bin/openssl"
+    os.makedirs(os.path.dirname(cert), mode=0o700, exist_ok=True)
+    # A half-written pair never takes the real names.
+    new_cert, new_key = cert + ".new", key + ".new"
+    subprocess.run(
+        [tool, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+         "-pkeyopt", "ec_param_enc:named_curve",
+         "-nodes", "-keyout", new_key, "-out", new_cert, "-days", "3650", "-subj", "/CN=orc-link",
+         "-addext", "basicConstraints=critical,CA:TRUE",
+         "-addext", "keyUsage=critical,digitalSignature,keyCertSign"],
+        check=True, capture_output=True, timeout=30)
+    os.chmod(new_key, 0o600)
+    os.replace(new_key, key)
+    os.replace(new_cert, cert)
 
 
 def peer_id(found):
@@ -483,15 +515,7 @@ class Link:
                     and self._identity_cache[:2] == (cert_sig, key_sig)):
                 return self._identity_cache[2:]
             if not (cert_sig is not None and key_sig is not None):
-                os.makedirs(self.dir, mode=0o700, exist_ok=True)
-                tool = self.openssl or shutil.which("openssl") or "/usr/bin/openssl"
-                subprocess.run(
-                    [tool, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                     "-nodes", "-keyout", key, "-out", cert, "-days", "3650", "-subj", "/CN=orc-link",
-                     "-addext", "basicConstraints=critical,CA:TRUE",
-                     "-addext", "keyUsage=critical,digitalSignature,keyCertSign"],
-                    check=True, capture_output=True, timeout=30)
-                os.chmod(key, 0o600)
+                create_identity(cert, key, self.openssl)
                 cert_sig, key_sig = _file_sig(cert), _file_sig(key)
             with open(cert) as stream:
                 pem = stream.read()
@@ -1045,7 +1069,8 @@ class Link:
                 # address from its phone badge.
                 "remoteUrl": self.remote_url() if linked else None,
                 **({"appearance": self.appearance(), "headless": self.headless(), "splitRuns": True,
-                    "mcpOperations": self.mcp_enabled()} if linked else {}),
+                    "mcpOperations": self.mcp_enabled(),
+                    RUN_CONTROL_CAPABILITY: RUN_CONTROL_PROTOCOL} if linked else {}),
                 PHONE_CAPABILITY: False, DRAFT_ATTACHMENTS_CAPABILITY: True, DATA_KEY_CAPABILITY: True}
 
     def open_tunnel(self, port=None, timeout=5, fingerprint=None):
@@ -1101,7 +1126,9 @@ class Link:
     @contextlib.contextmanager
     def orc_response(self, method, path, body=None, timeout=15, fingerprint=None, headers=None):
         """The open response to a request to a linked laptop's own Orc. `timeout`
-        covers each read, so a caller can stream a reply that takes far longer."""
+        covers each read, so a caller can stream a reply that takes far longer.
+        A LinkError with `sent` came after the request went out, so the other
+        laptop may have acted on it."""
         peer = self.peer(fingerprint)
         sock = self.open_tunnel(timeout=min(timeout, 5), fingerprint=fingerprint)
         sock.settimeout(timeout)
@@ -1116,7 +1143,7 @@ class Link:
             conn.request(method, path, payload, headers)
             yield conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:
-            raise LinkError(503, "The other laptop stopped answering: %s" % exc)
+            raise LinkError(503, "The other laptop stopped answering: %s" % exc, sent=True)
         finally:
             conn.close()
 
@@ -1148,9 +1175,9 @@ class Link:
             "recoveryKey": orc_crypto.format_recovery_key(key),
         }
 
-    def fetch_data_key(self, peer_id_or_fp=None):
+    def fetch_data_key(self, peer_id_or_fp):
         """Request the encryption key from a linked peer over its pinned mTLS channel."""
-        peer = self.peer(peer_id_or_fp)
+        peer = self.find(peer_id_or_fp)
         if not peer:
             raise LinkError(404, "That computer is not linked.")
         sock, _ = self._dial(self._peer_hosts(peer), peer["port"], peer, 5)
@@ -1296,7 +1323,7 @@ class Link:
                 if hidden:
                     if target not in current:
                         if len(current) + 1 >= len(valid):
-                            raise LinkError(409, "Keep at least one laptop visible.")
+                            raise LinkError(409, "Keep at least one laptop in the combined list.")
                         current.append(target)
                 else:
                     current = [item for item in current if item != target]
@@ -1362,6 +1389,13 @@ class Link:
                 server.shutdown()
                 server.server_close()
                 self._stop_advert()
+
+    def controls_allowed(self):
+        """Whether chats on linked laptops may control the runs they opened here."""
+        return self.state().get("linkedControl") is not False
+
+    def set_controls_allowed(self, allowed):
+        self._update(linkedControl=bool(allowed))
 
     def set_enabled(self, enabled):
         self._update(enabled=bool(enabled))
@@ -1502,7 +1536,7 @@ class Link:
         return {
             "enabled": self.enabled(), "running": self.server is not None, "error": self.error,
             "selfName": self.self_name(), "selfId": self.existing_peer_id(), "linkPort": self.link_port,
-            "selfHeadless": self.headless(),
+            "selfHeadless": self.headless(), "linkedControl": self.controls_allowed(),
             "selfAlias": state.get("alias"), "runList": state.get("runList", "combined"),
             "hiddenLaptops": self._hidden_laptops(state), "sourceOrder": state.get("sourceOrder", []),
             "peers": peers, "peer": peers[0] if peers else None,

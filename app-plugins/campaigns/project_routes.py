@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+import orc_crypto
 import page_frame
 
 from . import board, campaign_store, features, linear_sprint, project_pages
@@ -160,27 +161,34 @@ class Pages:
     def shown(self, slug) -> dict:
         """What the user chose for a project."""
         record = self.store.record(self.key(slug))
-        return {key: record[key] for key in ("sidebar", "sprint", "logo", "icon")}
+        return {key: record[key] for key in ("sidebar", "sprint", "logo", "icon", "hue")}
 
     # ---------- What a board and its pages draw from ----------
 
-    def _own(self, slug, chats=False, home=""):
-        """The project's runs, or its chats, newest first, as (id, meta, when).
+    def _own(self, slug, home=""):
+        """The project's runs and chats, newest first, from one scan of the run folders.
         With `home`, a repo's folder, every run that works in it counts too."""
         linked = set(self.service.store.load_meta(slug).get("linkedRuns") or [])
         found = []
         for run_id, run, mtime in self.service.store.run_summaries(self.service._runs_path()):
-            is_chat = run.get("route") == campaign_store.CHAT_ROUTE
             own = run.get("campaign") == slug or run_id in linked or (
                 home and not run.get("noProject") and features.real(run.get("mainRepoPath") or run.get("repoPath")) == home)
-            if own and is_chat == chats and run.get("route") != "orchestration-worker":
+            if own and run.get("route") != "orchestration-worker":
                 found.append((mtime, run_id, run))
-        return [(run_id, run, datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"))
-                for at, run_id, run in sorted(found, key=lambda row: (row[0], row[1]), reverse=True)]
+        runs, chats = [], []
+        for mtime, run_id, run in sorted(found, key=lambda row: (row[0], row[1]), reverse=True):
+            at = datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds")
+            if run.get("route") == campaign_store.CHAT_ROUTE:
+                if run.get("status") != "cancelled":
+                    chats.append({"id": run_id, "title": str(run.get("title") or "Chat"), "at": at})
+            else:
+                runs.append((run_id, run, at))
+        return runs, chats
 
-    def runs(self, slug, home="") -> list[dict]:
+    @staticmethod
+    def _run_rows(runs) -> list[dict]:
         found = []
-        for run_id, run, at in self._own(slug, home=home):
+        for run_id, run, at in runs:
             state = run_state(run)
             if not state:
                 continue
@@ -189,17 +197,20 @@ class Pages:
                           "href": "#" + quote(run_id, safe=""), "at": at,
                           "repo": str(run.get("mainRepoPath") or run.get("repoPath") or ""),
                           "pr": {"number": int(number[1]), "url": run["prUrl"]} if number else None})
-        return found[:RUNS_MAX]
+            if len(found) == RUNS_MAX:
+                break
+        return found
+
+    def runs(self, slug) -> list[dict]:
+        runs, _ = self._own(slug)
+        return self._run_rows(runs)
 
     def run_folders(self, slug) -> list[dict]:
         """The project's runs, newest first, as {title, folder}."""
         root = self.service._runs_path()
+        runs, _ = self._own(slug)
         return [{"title": str(run.get("title") or run_id), "folder": str(root / run_id)}
-                for run_id, run, _at in self._own(slug) if run.get("status") != "cancelled"]
-
-    def chats(self, slug) -> list[dict]:
-        return [{"id": run_id, "title": str(run.get("title") or "Chat"), "at": at}
-                for run_id, run, at in self._own(slug, chats=True) if run.get("status") != "cancelled"]
+                for run_id, run, _at in runs if run.get("status") != "cancelled"]
 
     def _commits(self, repo) -> dict:
         until, found = self._git.get(repo, (0, None))
@@ -223,21 +234,23 @@ class Pages:
                           "finished": bool(row.get("done")), "deadline": (row.get("deadline") or {}).get("date")})
         return found
 
-    def live(self, slug, piece) -> dict:
+    def live(self, slug, piece, runs=None) -> dict:
         """What orcProject.live holds, as page-guide.md describes it. A page
         built when every repo was a project draws from that repo, and still
         gets the features and the path it was written for."""
         source = features.real(piece.get("source"))
-        found = self._live(slug, self.page_key(slug, piece), source)
+        key = self.page_key(slug, piece)
         if not source:
-            return found
+            return self._live(slug, key, source, self.runs(slug) if runs is None else runs)
+        own, _ = self._own(slug, source)
+        found = self._live(slug, key, source, self._run_rows(own))
         names = self.service.feature_names()
         features_of = {run_id: run["campaign"] if run.get("campaign") in names["slugs"] else names["runs"].get(run_id)
-                       for run_id, run, _at in self._own(slug, home=source)}
+                       for run_id, run, _at in own}
         return {**found, "project": {**found["project"], "path": source}, "features": self._features(source, slug),
                 "runs": [{**run, "feature": features_of.get(run["id"])} for run in found["runs"]]}
 
-    def _live(self, slug, key, source) -> dict:
+    def _live(self, slug, key, source, runs) -> dict:
         meta, record, sprint = self.service.store.load_meta(slug), self.store.record(self.key(slug)), None
         homes = [features.real(repo) for repo in meta["repos"]]
         if source:
@@ -246,22 +259,25 @@ class Pages:
         if record["sprint"] and self.service.context.get("allow_network"):
             sprint = self.sprints.kept(record["team"])
         return {"project": {"name": meta["name"], "repos": [Path(home).name for home in homes], "branch": git["branch"]},
-                "runs": self.runs(slug, source), "commits": git["commits"], "files": self.store.shown_files(key, homes),
+                "runs": runs, "commits": git["commits"], "files": self.store.shown_files(key, homes),
                 "sprint": {name: value for name, value in sprint.items() if name != "teams"} if sprint else None}
 
+    @orc_crypto.file_reads()
     def detail(self, slug) -> dict:
         """A project's board as the window shows it."""
         meta, pieces, pages = self.service.store.load_meta(slug), self.boards.pieces(slug), {}
+        own, chats = self._own(slug)
+        runs = self._run_rows(own)
         for piece in pieces:
             if piece["type"] == "page" and not piece.get("vault"):
                 key = self.page_key(slug, piece)
                 pages[piece["id"]] = {"id": project_pages.page_id(key), "version": self.store.version(key),
-                                      "canUndo": self.store.can_undo(key), "live": self.live(slug, piece)}
-        names = {features.real(row["path"]): row for row in self.service.project_rows()}
+                                      "canUndo": self.store.can_undo(key), "live": self.live(slug, piece, runs)}
+        names = {features.real(row["path"]): row for row in self.service.project_rows()} if meta["repos"] else {}
         repos = [{"path": repo, "key": names.get(features.real(repo), {}).get("path", ""),
                   "name": names.get(features.real(repo), {}).get("name") or Path(repo).name} for repo in meta["repos"]]
         return {"project": {"slug": slug, "name": meta["name"], "repos": repos, "vault": meta.get("vault") or "", **self.shown(slug)},
-                "pieces": pieces, "pages": pages, "runs": self.runs(slug), "chats": self.chats(slug),
+                "pieces": pieces, "pages": pages, "runs": runs, "chats": chats,
                 "canUndo": self.boards.can_undo(slug)}
 
     # ---------- Pages from when every repo was a project ----------
@@ -303,6 +319,7 @@ class Pages:
 
     # ---------- Addresses ----------
 
+    @orc_crypto.file_reads()
     def respond(self, handler, path, query) -> bool:
         """Answer the addresses that send a file rather than JSON."""
         own = PROJECT.fullmatch(path)
@@ -382,7 +399,7 @@ class Pages:
             only("prompt", "agent", "model", "effort")
             return 200, {"runId": self.start_chat(slug, data)}
         elif action == "choose":
-            only("sidebar", "sprint", "team", "icon", "logo")
+            only("sidebar", "sprint", "team", "icon", "logo", "hue")
             key = self.key(slug)
             if "logo" in data:
                 self.store.set_logo(key, project_pages.picture_from_url(data["logo"]) if data["logo"] else None)

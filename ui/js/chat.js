@@ -8,6 +8,7 @@ import { refresh, restoreFailedLaunchPrompt, bindChatNavigation, openRun, openSt
 import { cachedConfigData, fetchConfigData } from './config-data.js';
 import './account-toggle.js';
 import './fast-toggle.js';
+import { usageSulkHtml } from './character-motion.js';
 import { decideDeployOffer, deployOfferText, undoSettingChange } from './chat-settings.js';
 import { makeEvalsSite, publishedLocalEval, siteRunLinks } from './evals-state.js';
 import { syncStack } from './stack-health.js';
@@ -17,6 +18,7 @@ import { pushPick, pushSplitHtml, setPushPick } from './push-split.js';
 import { $, CHAT_KEY, ORDER, PLANNING_PAGE, announce, artifactPageUnloading, relativeStamp, calendarAvailable, esc, flashcardMeeting, FLASHCARD_ASK, isFlashcardRun, parseFlashcardPrompt, downloadFile, fileUrl, keepRecent, linkHtml, mediaRoute, hasOwnedLivePane, isDone, isHeadlessRun, isQuestionRun, isReadOnlyRun, isShipReady, pushedMerge, mergeWrappingUp, repeatPressGuard, takesReviewRound, reviewsForRun, runState, runs, sessionStatus, showInCalendar, showToast, startWorkLabel, stateText, submitKey, touchKeyboard } from './core.js';
 import { bindPrivateReport, hasPendingAttachments, stageReportFiles } from './private-report.js';
 import { ATTACH_LABEL, autoGrow, bindPromptComposer, composerText, promptComposerHtml } from './prompt-composer.js';
+import { bindPastedSecrets } from './pasted-secrets.js';
 import { bindLogReview } from './trace-sift.js';
 import { fileChipHtml } from './attachment-file.js';
 import { shortcutHint, shortcutMatches } from './shortcuts.js';
@@ -45,6 +47,7 @@ import { createLaunchSelection, launchModelFor } from './launch-selection.js';
 import { failedFirstLaunch, isSettledSession, rescueExpectedOwner, switchBlocker } from './run-rescue-state.js';
 import { launchAttempts } from './launch-attempts.js';
 import { agentWorking, awaitsPrMerge, doneSinceReply, draftingWord, isDesignRun, isLocalReviewRun, chatChecksReady, conflictResolutionWaitingText, modelLabel, deployHoldsRun, isConflictResolutionPending, isDraftingPlan, isExternalConversation, isMerged, isPlanReady, isPlanRevealPending, isPlanningClosed, isPlanningComplete, isPlanningRun, isSidebarDone, limitResumeText, manualStepsDue, openManualSteps, pairedPlanOf, planStepsLeft, planStopReason, planningWorkStarted, hasOpenPullRequest, prBodyPending, reviewOver, prHasUnpushedCommits, prAddressBlocker, prRoundBlocker, prUnpushedText, prAddressChoice, prAddressRequest, prSuggestionsRequest, prNeedsAttention, prPushButton, reviewRequestName, prPushPending, prPushRequest, prRepliesPending, runWait, shipGateMissing, shipMergingButtonHtml, shipMergingLabel, shotsStaleNote, shotsStaleText, showsWaitingOnYou, stalledRun, waitRunNames, waitingOnBackgroundTasks } from './run-presentation.js';
+import { linkedOpenedRuns, watchChatRuns } from './linked-runs.js';
 import { openedRunsOf } from './opened-runs-model.js';
 import { backgroundPart, createRunBanner } from './run-banner.js';
 import { planUnseen, revealPlan, revealedMeta } from './plan-reveal.js';
@@ -66,6 +69,7 @@ import { REVIEW_ASK, notePrRoundPush, prRoundCardPending, repaintPrRoundCard, sa
 import { rebuildBar, syncDeliveryWidth, watchDeliveryFrame } from './delivery-frame.js';
 import { hasDescription } from './run-results.js';
 import { PR_PANEL, prPanelOwnsDelivery, prPanelSheet, shipActionsAvailable, shipActionsKey } from './pr-panel-state.js';
+import { ampReturnHtml, bindAmpChoice, competingAmpPr } from './plugin-threads.js';
 import { commentStylesReady, mergeButtonShown, mergeOffer, mergePullRequest, pickMergeMethod } from './chat-pr-merge.js';
 import { followPullRequests, markSuggestionsSent, pickSuggestion, prCardHtml, prStatuses, rereadPullRequest, setAddressChoice, togglePrFold, updatePress } from './chat-pr-card.js';
 import { SLACK_CHANNEL_RE, applyFormat, channelOf, closeSlackAsk, insertMention, linkSelection, mentionBefore, mentionPlace, mentionQuery, openSlackAsk, postReviewAsk, restoreSelection, saveSelection, slackDraft, slackEditorBeforeInput, slackEditorKeydown, slackEditorPaste, slackMarkdown, slackOffer, slackPeople, slackPostFor } from './chat-slack-ask.js';
@@ -96,7 +100,8 @@ function loadManualSteps() {
   }));
 }
 
-// The rows of the runs this conversation opened, read once there are two.
+// A single local run has its own page. A lone Amp launch can finish without one.
+const showOpenedRuns = children => children.length > 1 || !!children[0]?.amp || !!children[0]?.meta.ampThread;
 let openedRunsMod = null;
 let openedRunsLoading = null;
 function loadOpenedRuns() {
@@ -110,9 +115,15 @@ function loadOpenedRuns() {
 }
 
 // Another run's news moves these rows, and does not redraw this Chat by itself.
-document.addEventListener('orc:runs', () => {
-  if (mounted?.root.isConnected && (mounted.opened || openedRunsOf(mounted.runId, runs).length > 1)) renderChat();
-});
+function chatChildren() {
+  const { runId, session } = mounted;
+  return openedRunsOf(runId, runs, linkedOpenedRuns(runId, session.data.linkedLaunches));
+}
+for (const event of ['orc:runs', 'orc:linked-runs', 'orc:chat-linked-runs', 'orc:plugin-threads']) {
+  document.addEventListener(event, () => {
+    if (mounted?.root.isConnected && (mounted.opened || showOpenedRuns(chatChildren()))) renderChat();
+  });
+}
 for (const event of ['orc:runs', 'orc:launch-laptops', 'orc:linked-runs']) {
   document.addEventListener(event, () => {
     if (mounted?.list.isConnected && !chatPressed()) syncRunRefs(mounted.list, mounted.runId);
@@ -138,10 +149,10 @@ document.addEventListener('pointerdown', event => {
   pressedRender = false;
 }, true);
 
-// False while there are fewer than two, or their module is still on its way.
+// False when the rows aren't needed, or their module is still on its way.
 function syncOpenedRuns(run) {
-  const several = openedRunsOf(run.id, runs).length > 1;
-  if (!several) {
+  const children = chatChildren();
+  if (!showOpenedRuns(children)) {
     mounted.opened?.dispose();
     mounted.opened = null;
     return false;
@@ -151,8 +162,8 @@ function syncOpenedRuns(run) {
     return false;
   }
   const { scroller, session } = mounted;
-  if (mounted.opened) mounted.opened.update();
-  else mounted.opened = openedRunsMod.createOpenedRuns(run.id, {
+  if (mounted.opened) mounted.opened.update(children);
+  else mounted.opened = openedRunsMod.createOpenedRuns(run.id, children, {
     onDraw: () => scroller._chatFollowEnd?.(),
     onToggle: () => { session.follow = false; },
   });
@@ -235,6 +246,7 @@ const ICONS = {
   chevron: ICON('<path d="M9 6l6 6-6 6"/>', ' class="chat-chevron"'),
   copy: ICON('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
   check: ICON('<path d="M5 12l5 5L20 7"/>'),
+  clock: ICON('<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>'),
   stop: ICON('<path d="M18 6L6 18"/><path d="M6 6l12 12"/>'),
   play: ICON('<path d="M7 4.5v15l12-7.5z"/>'),
   pause: ICON('<path d="M9 5v14"/><path d="M15 5v14"/>'),
@@ -428,6 +440,7 @@ function unmountChat() {
   keepToastsClearOf(null);
   previous.dispose();
   previous.opened?.dispose();
+  watchChatRuns(false);
   previous.resultText?.controller.abort();
   previous.resultPictures?.controller.abort();
   dropPictures(previous);
@@ -456,8 +469,8 @@ export function closeChat() {
   root?.remove();
 }
 
-/** Shows `run`'s Chat in `container`: a run's own page, or a project's. One is on screen at a time. */
-export function mountChat(run, container) {
+/** Shows `run`'s Chat in `container`: a run's own page, or a vault's. One is on screen at a time. Its turns go in `turnsHost`. */
+export function mountChat(run, container, turnsHost = $('tabbar')) {
   const session = sessionFor(run.id);
   if (chatMounted(run.id) && mounted.root.parentElement === container) {
     mounted.run = run;
@@ -511,6 +524,7 @@ export function mountChat(run, container) {
       </div>
       ${doneBarHtml()}
       <div class="chat-next-stack chat-follow-row" role="region" aria-label="Next in this stack" hidden><p class="chat-follow-row-copy"><span class="chat-follow-row-say">Next in this stack</span><span class="chat-next-stack-pr"></span><span class="chat-next-stack-meta chat-follow-row-meta"></span></p><orc-button class="chat-next-stack-open" variant="ghost" size="compact" data-chat-action="review-next">Review next</orc-button></div>
+      <p class="chat-amp-return" role="status" hidden></p>
       <p class="chat-ship-hold" role="status" hidden></p>
       <p class="chat-ship-missing" role="status" hidden>${ICONS.error}<span>${esc(agent)} stopped before opening Ship, so there is no Yeet or Merge button yet. Ask it to finish Ship.</span></p>
       <p class="chat-tasks-waiting" role="status" hidden></p>
@@ -558,16 +572,10 @@ export function mountChat(run, container) {
   const composer = root.querySelector('.chat-composer');
   const stepsRow = root.querySelector('.chat-steps-row');
   const turnNav = createTurnNav(scroller, turn => mounted.rowById.get(turn.rowId), jumpToChatTurn);
-  // Only a run's own page has the bar and the cards for its questions.
-  const ownPage = container === $('content');
-  const tabbar = ownPage && $('tabbar');
-  if (tabbar) {
-    tabbar.querySelectorAll(':scope > .chat-turns-nav').forEach(node => node.remove());
-    tabbar.append(turnNav.element);
-  } else {
-    body.prepend(turnNav.element);
-  }
-  if (ownPage) scroller.append(questions, $('answer-card'));
+  turnsHost.querySelectorAll(':scope > .chat-turns-nav').forEach(node => node.remove());
+  turnsHost.append(turnNav.element);
+  // Only a run's own page has the cards for its questions.
+  if (container === $('content')) scroller.append(questions, $('answer-card'));
   // Attachments belong to this run's draft, not to whichever Chat the
   // shared textarea id happens to be in next.
   $('chat-prompt').dataset.orcAttachmentKey = chatAttachmentKey(run.id);
@@ -581,6 +589,7 @@ export function mountChat(run, container) {
     firstRow: canReuseList ? cachedList.firstRow : undefined,
     mergeRowIds: canReuseList ? new Set(cachedList.mergeRowIds) : new Set(),
     cardClips: new Map(), view: { working: false, starting: false, mode: 'idle' },
+    failedReads: 0, rereading: false,
   };
   mounted.banner = createRunBanner(root.querySelector('.run-banner'), session, {
     onDraw() {
@@ -591,6 +600,7 @@ export function mountChat(run, container) {
     },
   });
   mounted.dispose = wireChat(root, session);
+  watchChatRuns(true);
   if (canReuseList) mounted.observeMedia(list);
   ensureChatConfig({ maxAgeMs: CHAT_CONFIG_MAX_AGE_MS });
   renderChat({ syncScroll: false });
@@ -725,6 +735,7 @@ async function pollChat() {
   let lastData = null;
   let payloadChanged = false;
   let staleResponse = false;
+  let failed = false;
   try {
     let pages = 0;
     const deadline = performance.now() + 400;
@@ -749,7 +760,8 @@ async function pollChat() {
       const response = (early && await early) || await fetch(path, {
         cache: 'no-store', signal: controller.signal, ...(Object.keys(headers).length ? { headers } : {}),
       });
-      if (!response.ok) break;
+      failed = !response.ok;
+      if (failed) break;
       session.livePush = response.headers?.get?.('X-Orc-Live-Events') === '1';
       staleResponse = cachedChat(response);
       const page = await response.json();
@@ -767,13 +779,17 @@ async function pollChat() {
       if (wasLoaded || page.tail || page.more !== true || !page.cursor || page.cursor === prevCursor
           || pages >= 20 || performance.now() >= deadline) break;
     }
-  } catch (error) { /* Aborted, or the viewer is unreachable and the shell's own banner says so. */ }
+  } catch (error) {
+    // Aborted, or the viewer is unreachable and the shell's own banner says so.
+    failed = !controller.signal.aborted;
+  }
   polling = false;
   if (!chatMounted(runId)) {
     // The reader moved to another run's Chat while this was out.
     if (chatOnScreen()) schedulePoll(0);
     return;
   }
+  mounted.failedReads = failed ? mounted.failedReads + 1 : 0;
   const nowSteps = lastData && hadSteps !== null ? confirmedStepsLeft(mounted) : null;
   if (nowSteps !== null && nowSteps !== hadSteps) {
     payloadChanged = true;
@@ -796,6 +812,7 @@ async function pollChat() {
   const coalesceWait = Math.max(0, Math.round(LIVE_EVENT_COALESCE_MS - (performance.now() - pollStart)));
   if (staleResponse) session.staleRefresh = true;
   const delay = staleResponse ? 0 : pollAgain ? coalesceWait : lastData && lastData.more ? 50
+    : mounted.failedReads === 1 ? POLL_WORKING_MS
     : working ? (sseBacked ? POLL_WORKING_SSE_MS : POLL_WORKING_MS)
     // No event says how an Orc update ends, so ask until it does.
     : (sseBacked && session.data.orcUpdate?.state !== 'installing' ? POLL_IDLE_SSE_MS : POLL_IDLE_MS);
@@ -888,6 +905,7 @@ function applyPayload(session, data, stepsKey) {
     secretRequests: Array.isArray(data.secretRequests) ? data.secretRequests : [],
     manualSteps: Array.isArray(data.manualSteps) ? data.manualSteps : [],
     cloneOffers: data.cloneOffers || [],
+    linkedLaunches: data.linkedLaunches || [],
     fixHere: data.fixHere === true,
     checks: Array.isArray(data.checks) ? data.checks : [],
     mergeConfirmation: data.mergeConfirmation || null,
@@ -1729,7 +1747,7 @@ function replyCue(run, { mode }, data, agent) {
     }
   }
   const held = data.queueHeld ? 'Queued replies wait until you resume the queue.' : '';
-  if (mode === 'idle') return data.queueHeld ? { text: 'This can start a new turn. Queued messages stay held.' } : {};
+  if (mode === 'idle') return data.queueHeld && data.queued?.length ? { text: 'This can start a new turn. Queued messages stay held.' } : {};
   switch (data.replyRoute) {
     case 'steer':
       return { label: 'Send now', canQueue: true, text: held, tip: `${agent} reads this at its next step, without stopping.` };
@@ -2535,7 +2553,9 @@ function rowHtml(row, context) {
       ${pendingBodyHtml(row.entry, context)}
     </div>`;
     case 'empty': return row.loading
-      ? `<div class="chat-row chat-row-empty is-loading" role="status"><span class="status-spinner" aria-hidden="true"></span><span class="sr-only">${esc(row.text)}</span></div>`
+      ? `<div class="chat-row chat-row-empty is-loading${row.opening ? ' late-wait' : ''}" role="status"><span class="status-spinner" aria-hidden="true"></span><span class="sr-only">${esc(row.text)}</span></div>`
+      : row.failed ? `<div class="chat-row chat-row-empty" role="alert"><p>${esc(row.text)}</p>
+        <button type="button" class="chat-action${context.rereading ? ' is-waiting' : ''}" data-chat-action="reread" data-focus-key="reread"${context.rereading ? ' aria-disabled="true"' : ''}>${context.rereading ? 'Trying…' : 'Try again'}</button></div>`
       : `<div class="chat-row chat-row-empty"><p>${esc(row.text)}</p></div>`;
     default: return '';
   }
@@ -2572,7 +2592,9 @@ function queueHeld(row) {
     return { lead, action: 'Start now', title: 'Start this run now, beside the runs ahead of it',
       text: `New replies wait for this run’s turn.` };
   }
-  return { lead: 'Stopped.', icon: 'stop', action: 'Resume queue', text: 'New replies can go through. Queued replies wait.' };
+  return { lead: 'Stopped.', icon: 'stop', action: 'Resume queue',
+    text: row.queued ? `${row.queued} queued ${row.queued === 1 ? 'reply waits' : 'replies wait'} until you resume. A new reply goes first.`
+      : 'Updates from workers or other runs wait until you resume.' };
 }
 
 function heldLineHtml({ icon, html, action, label, title, second }) {
@@ -2607,6 +2629,7 @@ function limitWaitHtml(row, limit, switchBtn) {
     : '';
   const said = row.error ? `${agent} said: ${row.error}` : '';
   return `<div class="chat-row chat-row-launch is-limit-wait"><orc-callout variant="yellow">`
+    + usageSulkHtml()
     + `<p>${esc(agent)} hit its usage limit. ${lead}</p>`
     + (sooner || said ? `<p class="chat-stalled-note">${esc(sooner + said)}</p>` : '')
     + `<div class="chat-callout-actions">`
@@ -2638,7 +2661,9 @@ function turnFailedHtml(row, context) {
   const primary = fresh
     ? `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="fresh_session" data-focus-key="unstick:${esc(String(row.turn))}">Unstick session</button>`
     : `<button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="continue" data-focus-key="unstick:${esc(String(row.turn))}">Continue</button>${retryBtn}`;
-  return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red"><p>${esc(row.text)}</p>${note}<div class="chat-callout-actions">${primary}${switchBtn}</div></orc-callout></div>`;
+  return `<div class="chat-row chat-row-launch is-failed"><orc-callout variant="red">`
+    + (limit ? usageSulkHtml() : '')
+    + `<p>${esc(row.text)}</p>${note}<div class="chat-callout-actions">${primary}${switchBtn}</div></orc-callout></div>`;
 }
 
 function runStalledHtml(row, context) {
@@ -2654,10 +2679,13 @@ function runStalledHtml(row, context) {
     ? '<button type="button" class="chat-action" data-chat-action="switch-model" data-focus-key="switch-stalled">Switch model or account</button>'
     : '';
   // Before Chat has the failed turn's own error, the limit wait reads from the watchdog's copy.
-  if (stalled.kind === 'limit_reached' && stalled.autoSafe && !stalled.autoAttempted) {
+  const limit = stalled.kind === 'limit_reached';
+  if (limit && stalled.autoSafe && !stalled.autoAttempted) {
     return limitWaitHtml({ turn: stalled.turn, agentName: row.agentName, error: stalled.detail }, stalled.limit || {}, switchBtn);
   }
-  return `<div class="chat-row chat-row-launch is-stalled"><orc-callout variant="orange"><p class="chat-stalled-summary">${esc(stalled.summary || '')}</p>${note}<div class="chat-callout-actions"><button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="${esc(mode)}" data-focus-key="unstick:${esc(String(stalled.turn ?? ''))}">${esc(stalled.actionLabel || 'Continue')}</button>${freshBtn}${switchBtn}</div></orc-callout></div>`;
+  return `<div class="chat-row chat-row-launch is-stalled"><orc-callout variant="orange">`
+    + (limit ? usageSulkHtml() : '')
+    + `<p class="chat-stalled-summary">${esc(stalled.summary || '')}</p>${note}<div class="chat-callout-actions"><button type="button" class="chat-action is-primary" data-chat-action="unstick" data-unstick-mode="${esc(mode)}" data-focus-key="unstick:${esc(String(stalled.turn ?? ''))}">${esc(stalled.actionLabel || 'Continue')}</button>${freshBtn}${switchBtn}</div></orc-callout></div>`;
 }
 
 function elementFrom(html) {
@@ -3927,10 +3955,11 @@ function showEarlier() {
 }
 
 // A line for something this run did because the user asked for it here, with
-// what can be done about it now.
-function receiptRowHtml({ text, actions, detail, at }) {
+// what can be done about it now. `mark` is clock while its outcome is unknown,
+// and error when it did not happen.
+function receiptRowHtml({ text, actions, detail, at, mark = 'check' }) {
   return `<div class="chat-row chat-row-setting-change"><div class="chat-setting-change">`
-    + `<span class="chat-setting-change-mark" aria-hidden="true">${ICONS.check}</span>`
+    + `<span class="chat-setting-change-mark"${mark === 'check' ? '' : ' data-quiet'} aria-hidden="true">${ICONS[mark]}</span>`
     + `<span class="chat-setting-change-text">${text}</span>`
     + (actions ? `<span class="chat-setting-actions">${actions}</span>` : '')
     + (detail ? `<div class="chat-setting-detail">${detail}</div>` : '')
@@ -4007,7 +4036,10 @@ function runActionTextHtml(item) {
 
 function runActionRowHtml(row) {
   const item = row.item;
-  return receiptRowHtml({ text: runActionTextHtml(item), at: item.at, detail: item.detail ? `<span>${esc(item.detail)}</span>` : '',
+  // Nobody here asked for what a chat on a linked computer did.
+  const detail = item.detail || (item.role === 'target' && item.callerRunId?.startsWith('@') ? 'Asked for in that chat.' : '');
+  return receiptRowHtml({ text: runActionTextHtml(item), at: item.at, detail: detail && `<span>${esc(detail)}</span>`,
+    mark: { unconfirmed: 'clock', failed: 'error' }[item.state],
     actions: item.reversible || item.undoneAt ? receiptUndoHtml(row, 'undo-run-action', 'run-action') : '' });
 }
 
@@ -4616,7 +4648,7 @@ function renderChat(options) {
   if (!mergingLabel && delivery.firstElementChild?.classList.contains('ship-merging')) delivery.replaceChildren();
   if (mergingLabel && !prOwnsDelivery) {
     showMergingButton(delivery, mergingLabel);
-  } else if (prOwnsDelivery || !ready) {
+  } else if (prOwnsDelivery || !ready || competingAmpPr(meta)) {
     delivery.hidden = true;
     delivery.replaceChildren();
     delivery.removeAttribute('data-queue-notice');
@@ -4632,6 +4664,7 @@ function renderChat(options) {
     frame.setAttribute('aria-busy', 'true');
     watchDeliveryFrame(frame, delivery, runId, () => {
       frame.removeAttribute('aria-busy');
+      delivery.querySelector('.ship-loading')?.remove();
       syncDeliveryBar(delivery);
     });
     let retries = 0;
@@ -4644,6 +4677,7 @@ function renderChat(options) {
       }, delay);
     });
     delivery.appendChild(frame);
+    delivery.insertAdjacentHTML('beforeend', '<orc-button class="ship-loading late-wait" variant="primary" size="compact" disabled><span class="status-spinner" aria-hidden="true"></span>Loading Ship…</orc-button>');
   } else if (delivery.firstChild.dataset.deliveryKey !== deliveryKey) {
     delivery.firstChild.dataset.deliveryKey = deliveryKey;
     rebuildBar(delivery.firstChild, runId);
@@ -4652,6 +4686,15 @@ function renderChat(options) {
   const waitingToResolveConflict = isConflictResolutionPending(meta) && !meta.pendingQuestion && !showsWaitingOnYou(meta);
   // A plain pause shows nothing here: the last reply says what is needed and the sidebar reads Needs input.
   // Only a Ship hold gets a notice, because its reason appears nowhere else.
+  const ampReturn = root.querySelector('.chat-amp-return');
+  const ampHtml = ampReturnHtml(meta, mounted.view.mode !== 'readonly');
+  if (ampReturn._chatHtml !== ampHtml || ampReturn._digest !== meta.gateDigest) {
+    ampReturn.innerHTML = ampHtml;
+    ampReturn._digest = meta.gateDigest;
+    bindAmpChoice(ampReturn, runId, meta);
+    ampReturn._chatHtml = ampHtml;
+    ampReturn.hidden = !ampHtml;
+  }
   const shipHold = root.querySelector('.chat-ship-hold');
   const holdReason = meta.shipHold?.reason ? String(meta.shipHold.reason).replace(/[.\s]+$/, '') : '';
   shipHold.hidden = !holdReason || meta.status !== 'escalated' || waitingToResolveConflict || shipHoldActiveWork;
@@ -4893,7 +4936,8 @@ function renderChat(options) {
         && !(entry.source === 'chat' ? CHAT_QUEUE_STATUSES : QUEUE_STATUSES).includes(meta.status),
     })),
     supported: session.data.supported !== false || !session.loaded,
-    transcriptState: session.loaded ? session.data.state : 'waiting',
+    // One failed read can be Orc restarting, so a second one says so.
+    transcriptState: session.loaded ? session.data.state : mounted.failedReads > 1 ? 'failed' : 'loading',
     hasDiff: (run.files || []).some(file => file.path === 'diff.patch'),
     diffFiles,
     folderClips: runFolderClips(run.files),
@@ -4937,9 +4981,13 @@ function renderChat(options) {
     }), rows, { planLabel: runModelLabel(paired.plan.meta, planAgent), buildLabel: runModelLabel(meta, agent) });
   }
   if (session.loaded && prNeedsAttention(meta)) reportSeen(runId, 'pr-updates-seen');
-  if (session.data.queueHeld) {
+  // A plain Stop holds only the queue, and keeps holding it after the next
+  // reply. With nothing in it, Resume queue would do nothing, and the turn
+  // already says who stopped it. A coordinator's Stop also holds its workers' updates.
+  if (session.data.queueHeld && (session.data.runPause || session.data.focusPaused || session.data.queueError
+      || session.data.queued?.length || meta.orchestration)) {
     rows.push({ kind: 'queue-held', id: 'queue-held', runPause: session.data.runPause, error: session.data.queueError,
-      focusPaused: session.data.focusPaused === true, focus: meta.focusQueue || null });
+      focusPaused: session.data.focusPaused === true, focus: meta.focusQueue || null, queued: queued.length });
   }
   const wait = runWait(meta);
   if (wait) rows.push({ kind: 'run-wait', id: 'run-wait', wait });
@@ -4968,6 +5016,7 @@ function renderChat(options) {
   }
   const context = { versions: session.data.turnVersions, working: risk, confirming: mounted.queueChoice?.id, expanded: session.expanded, agent, runId, planning, planningWord: draftingWord(meta), queueHeld: session.data.queueHeld, runPause: messageHold(meta, session.data), focusPaused: session.data.focusPaused, queueError: session.data.queueError, canSwitch: mounted.view.mode !== 'readonly',
     takesMessage: composerTakesMessage(mounted.view.mode),
+    rereading: mounted.rereading,
     canMessage: !session.sending && composerTakesMessage(mounted.view.mode),
     pushedMerge: pushedMerge(meta),
     liveUrl: meta.deliveryStatus?.live?.url || '',
@@ -6389,7 +6438,7 @@ async function postChat(runId, session, text, displayText, { failed, onSent, onL
       // The answer shows in the new run, so here only this says it was given.
       if (session.replyOffer) session.replyOffer.sent = true;
       onLaunched?.(body.childRunId);
-      if (here) announce('Started a new conversation');
+      if (here) announce('Started a new run');
       if (here && body.childRunId) location.hash = encodeURIComponent(body.childRunId);
     } else if (body.queued) {
       session.outbox = session.outbox.filter(other => other !== entry);
@@ -6851,6 +6900,19 @@ async function chatAction(action, button) {
   if (!mounted) return;
   const { runId, run, session } = mounted;
   if (action === 'evals-site') return makeEvalsSite(runId, button);
+  if (action === 'reread') {
+    const shown = mounted;
+    if (shown.rereading) return;
+    shown.rereading = true;
+    renderChat();
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    // Busy long enough to see, however fast the answer comes.
+    await Promise.all([pollChat(), new Promise(resolve => setTimeout(resolve, 500))]);
+    shown.rereading = false;
+    if (mounted === shown) renderChat();
+    return;
+  }
   if (action === 'back') {
     restoreFailedLaunchPrompt(runId);
     location.hash = 'new';
@@ -7103,12 +7165,12 @@ async function chatAction(action, button) {
   }
 }
 
-function copyText(button, text) {
-  navigator.clipboard?.writeText(text).then(() => {
-    button.innerHTML = ICONS.check;
-    announce('Copied');
-    setTimeout(() => { button.innerHTML = ICONS.copy; }, 1200);
-  }).catch(() => announce('Could not copy'));
+async function copyText(button, text) {
+  // A page opened over plain http has no clipboard, which throws here too.
+  try { await navigator.clipboard.writeText(text); } catch { return showToast('Copy failed'); }
+  button.innerHTML = ICONS.check;
+  announce('Copied');
+  setTimeout(() => { button.innerHTML = ICONS.copy; }, 1200);
 }
 
 function wireChat(root, session) {
@@ -7250,7 +7312,7 @@ function wireChat(root, session) {
   const sideBox = sideChat.querySelector('.newconv-prompt');
   const disposeLinkMenu = bindChatLinkMenu(root, () => chatMounted(runId) ? mounted.run : run, revealInFinder);
   bindPromptComposer(prompt);
-  bindLogReview(prompt, () => {
+  const pasteDestination = () => {
     const { meta } = mounted.run;
     const setup = sessionSetup(session, mounted.run);
     const account = session.data.agentAccount || meta.agentAccount || meta.claudeAccount;
@@ -7258,9 +7320,12 @@ function wireChat(root, session) {
     const model = sessionModelBadge(meta, session.data).text || agent;
     return {
       key: [mounted.runId, rescueExpectedOwner(meta), setup.agent, setup.model, account],
+      elsewhere: meta.externalRun?.cloud && `${agent}’s cloud`,
       label: ['Chat', !model.startsWith(agent) && agent, model, meta.title || runId],
     };
-  });
+  };
+  bindPastedSecrets(prompt, pasteDestination);
+  bindLogReview(prompt, pasteDestination);
   bindPrivateReport(prompt);
   const disposeDictation = bindDictation(prompt, {
     owner: () => runId, changed: syncComposer,
@@ -7463,7 +7528,7 @@ function wireChat(root, session) {
         if (!response.ok && await openMissingOnGithub(runId, htmlLink.dataset.chatHtml, null, () => chatMounted(runId))) return;
         if (!response.ok) throw new Error(result.error || 'Could not open the page');
         announce('Opened in your browser');
-      }).catch(error => announce(error.message));
+      }).catch(error => showToast(error.message));
       return;
     }
     const assetLink = event.target.closest('[data-chat-asset]');

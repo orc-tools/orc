@@ -24,7 +24,9 @@ import ssl
 import struct
 import sys
 import tempfile
+import threading
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import keychain_secrets
@@ -657,13 +659,43 @@ def decrypt_file(src_path: Path | str, dst_path: Path | str, key: bytes | None, 
         raise
 
 
-def read_maybe_encrypted_bytes(path: Path | str, domain: str, key: bytes | None = None) -> tuple[bytes, bool]:
+_FILE_READS = threading.local()
+
+
+@contextlib.contextmanager
+def file_reads():
+    """Share a credential lookup across the files read for one response.
+
+    Only readers opt in. Writes, other threads and the next request must
+    still consult the credential store, even if this read fails partway.
+    """
+    previous = getattr(_FILE_READS, "keys", None)
+    _FILE_READS.keys = {}
+    try:
+        yield
+    finally:
+        _FILE_READS.keys = previous
+
+
+def file_read_key(key):
+    """Resolve a caller's key provider only after finding encrypted data."""
+    if not callable(key):
+        return key
+    keys = getattr(_FILE_READS, "keys", None)
+    if keys is None:
+        return key()
+    if key not in keys:
+        keys[key] = key()
+    return keys[key]
+
+
+def read_maybe_encrypted_bytes(path: Path | str, domain: str, key: bytes | Callable[[], bytes | None] | None = None) -> tuple[bytes, bool]:
     """Read a file that may be ORCE-encrypted or legacy plaintext.
     Returns (plaintext_bytes, was_encrypted).
     """
     raw = Path(path).read_bytes()
     if is_encrypted_bytes(raw):
-        return decrypt_bytes(raw, key, domain), True
+        return decrypt_bytes(raw, file_read_key(key), domain), True
     return raw, False
 
 

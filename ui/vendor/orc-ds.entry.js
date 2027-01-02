@@ -76,3 +76,6 @@ defineOrcElements();
 // so the shell has to create one — and it can only reach the constructor
 // through this bundle.
 export { createThemeController } from "@orc-tools/orc-design-system/controller";
+
+// The theme toggle and Orc's own controls share one copy, independent of the editor.
+export { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';

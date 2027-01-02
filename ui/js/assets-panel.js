@@ -16,7 +16,7 @@ import {
 import {
   attachLiveStream, enterNativeVideoFullscreen, exitNativeVideoFullscreen,
   ICON_MUTE_ON, ICON_MUTE_OFF, ICON_FULLSCREEN, ICON_FRAME_BACK, ICON_FRAME_FWD,
-  prefersNativeMobileVideo, setVideoPlaysInline, targetMatchesFilter,
+  prefersNativeMobileVideo, preloadLiveStream, setVideoPlaysInline, targetMatchesFilter,
 } from './assets-stream-player.js';
 import { revealDiffPanel, orcRegisterOverlayCloser } from './panel-navigation.js';
 import { assetsMenuAvailable, openAssetMenu, openVideoMenu } from './assets-menu.js';
@@ -1008,6 +1008,7 @@ function ensureLivePlayer(run, session) {
 
   playCustomMedia(run.id, `${STREAM_PREFIX}${session.sessionId}`, video, {
     owner: 'assets',
+    timeline: entry.controller,
     onStop: () => { if (state.livePlayer === entry) destroyLivePlayer(run.id); },
   });
   return entry;
@@ -1465,6 +1466,7 @@ async function startStreamTarget(run, targetId) {
   destroyLivePlayer(run.id);
   const fps = state.fps || state.defaults?.fps || 30;
   try {
+    if (!state.targets.find(target => target.id === targetId)?.cached) preloadLiveStream();
     const session = await requestStream(run.id, targetId, fps);
     applyStreamSession(run, session, { autoOpen: true });
     if (!assetsPanelShowingRun(run.id)) return false;
@@ -2183,7 +2185,8 @@ function pinVideo(video) {
   const identity = reviewSource(asset, state);
   const fallback = !identity.assetPath && state?.capabilities?.framePin === true;
   const opener = $('run-assets-body').querySelector('.assets-pin-frame');
-  const seconds = video.currentTime;
+  const playing = assetPlayback(run.id);
+  const seconds = playing?.media === video ? playing.time : video.currentTime;
   review.pin(video, identity, 'video', seconds, opener, fallback);
   if (assetsTab.videoFullscreen) closeVideoFullscreen({ restoreFocus: false });
 }

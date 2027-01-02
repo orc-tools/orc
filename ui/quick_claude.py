@@ -60,17 +60,29 @@ def ask(request, *, noun, consequence, timeout, override_env=None, run=subproces
     return text
 
 
-def fetch(server, config, tool, given, *, called, consequence, timeout, env=None, model=MODEL):
+def object_in(reply):
+    """The JSON object in a reply, with or without a code fence or words round it, or None."""
+    text = str(reply or "")
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        value = json.loads(text[start:end + 1]) if 0 <= start < end else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def fetch(server, config, tool, given, *, called, consequence, timeout, env=None, model=MODEL, note=""):
     """What one tool of an MCP server answers to ``given``, read with the sign-in
     Claude keeps for that server: its words, and whether they are an error.
 
-    ``config`` is the server as Claude lists it, ``called`` its name for people and
-    ``env`` what picks a Claude login. Claude can use this tool and nothing else,
-    and is stopped as soon as it has answered, so it never acts on what it says."""
+    ``config`` is the server as Claude lists it, ``called`` its name for people,
+    ``env`` what picks a Claude login and ``note`` what Claude should know of the
+    tool. Claude can use this tool and nothing else, and is stopped as soon as it
+    has answered, so it never acts on what it says."""
     argv = _argv(model, consequence, "stream-json", "--verbose")
     name = "mcp__%s__%s" % (server, tool)
-    request = ("Call %s exactly once with these arguments: %s. Whatever it answers, reply DONE and nothing else."
-               % (tool, json.dumps(given)))
+    request = ("Call %s exactly once with these arguments: %s. Whatever it answers, reply DONE and nothing else.%s"
+               % (tool, json.dumps(given), " " + note if note else ""))
     # Once more if Claude went without calling it, or changed what it was told to ask.
     for _ in range(2):
         with tempfile.TemporaryDirectory(prefix="orc-quick-") as cwd:

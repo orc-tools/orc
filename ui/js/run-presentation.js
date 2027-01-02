@@ -59,7 +59,7 @@ export const isMergedToParent = meta => meta.status === 'merged-to-parent';
 export const isMerged = meta => meta?.status === 'merged' || isMergedToParent(meta || {});
 
 // BEGIN TESTABLE: flashcard runs
-// Calendar's Generate flashcard starts these (ui/meeting_prep.py). Their
+// Calendar's Make flashcard starts these (ui/meeting_prep.py). Their
 // output is the card in answer.md, shown where a code run shows its PR.
 export const isFlashcardRun = value => {
   const meta = metaFor(value);

@@ -101,7 +101,7 @@
 .vault-said-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .vault-said-files img { height: 40px; border-radius: 4px; }
 /* In the chat, under its head. */
-.dk > .vault-notices { flex: none; display: grid; gap: 8px; max-height: 38%; padding: 4px 16px 10px; overflow-y: auto; }
+.dk > .vault-notices { flex: none; display: grid; gap: 8px; max-height: 38%; padding: 4px var(--dk-gutter) 10px; overflow-y: auto; }
 /* Over the page while the chat is folded away. */
 .pp-stage > .vault-notices {
   position: absolute; z-index: 3; bottom: 68px; left: 0; right: 0; box-sizing: border-box; display: grid; gap: 8px;

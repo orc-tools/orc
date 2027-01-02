@@ -250,52 +250,12 @@ export const MORE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="
 export const EDIT_ICON = '<svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69a15.86,15.86,0,0,0,11.31-4.69L227.31,96A16,16,0,0,0,227.31,73.37ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></svg>';
 export const GEAR_ICON = '<svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,82a46,46,0,1,0,46,46A46.06,46.06,0,0,0,128,82Zm0,80a34,34,0,1,1,34-34A34,34,0,0,1,128,162ZM214,130.84c.06-1.89.06-3.79,0-5.68L229.33,106a6,6,0,0,0,1.11-5.29A105.34,105.34,0,0,0,219.76,74.9a6,6,0,0,0-4.53-3l-24.45-2.71q-1.93-2.07-4-4l-2.72-24.46a6,6,0,0,0-3-4.53,105.65,105.65,0,0,0-25.77-10.66A6,6,0,0,0,150,26.68l-19.2,15.37c-1.89-.06-3.79-.06-5.68,0L106,26.67a6,6,0,0,0-5.29-1.11A105.34,105.34,0,0,0,74.9,36.24a6,6,0,0,0-3,4.53L69.23,65.22q-2.07,1.94-4,4L40.76,72a6,6,0,0,0-4.53,3,105.65,105.65,0,0,0-10.66,25.77A6,6,0,0,0,26.68,106l15.37,19.2c-.06,1.89-.06,3.79,0,5.68L26.67,150.05a6,6,0,0,0-1.11,5.29A105.34,105.34,0,0,0,36.24,181.1a6,6,0,0,0,4.53,3l24.45,2.71q1.94,2.07,4,4L72,215.24a6,6,0,0,0,3,4.53,105.65,105.65,0,0,0,25.77,10.66,6,6,0,0,0,5.29-1.11L125.16,214c1.89.06,3.79-.06,5.68,0l19.21,15.38a6,6,0,0,0,3.75,1.31,6.2,6.2,0,0,0,1.54-.2,105.34,105.34,0,0,0,25.76-10.68,6,6,0,0,0,3-4.53l2.71-24.45q2.07-1.93,4-4l24.46-2.72a6,6,0,0,0,4.53-3,105.49,105.49,0,0,0,10.66-25.77,6,6,0,0,0-1.11-5.29Zm-3.1,41.63-23.64,2.63a6,6,0,0,0-3.82,2,75.14,75.14,0,0,1-6.31,6.31,6,6,0,0,0-2,3.82l-2.63,23.63A94.28,94.28,0,0,1,155.14,218l-18.57-14.86a6,6,0,0,0-3.75-1.31h-.36a78.07,78.07,0,0,1-8.92,0,6,6,0,0,0-4.11,1.3L100.87,218a94.13,94.13,0,0,1-17.34-7.17L80.9,187.21a6,6,0,0,0-2-3.82,75.14,75.14,0,0,1-6.31-6.31,6,6,0,0,0-3.82-2l-23.63-2.63A94.28,94.28,0,0,1,38,155.14l14.86-18.57a6,6,0,0,0,1.3-4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0-1.3-4.11L38,100.87a94.13,94.13,0,0,1,7.17-17.34L68.79,80.9a6,6,0,0,0,3.82-2,75.14,75.14,0,0,1,6.31-6.31,6,6,0,0,0,2-3.82l2.63-23.63A94.28,94.28,0,0,1,100.86,38l18.57,14.86a6,6,0,0,0,4.11,1.3,78.07,78.07,0,0,1,8.92,0,6,6,0,0,0,4.11-1.3L155.13,38a94.13,94.13,0,0,1,17.34,7.17l2.63,23.64a6,6,0,0,0,2,3.82,75.14,75.14,0,0,1,6.31,6.31,6,6,0,0,0,3.82,2l23.63,2.63A94.28,94.28,0,0,1,218,100.86l-14.86,18.57a6,6,0,0,0-1.3,4.11,78.07,78.07,0,0,1,0,8.92,6,6,0,0,0,1.3,4.11L218,155.13A94.13,94.13,0,0,1,210.85,172.47Z"/></svg>';
 export const SOURCE_LABELS = { linear: 'Linear', sentry: 'Sentry', notion: 'Notion', fork: 'Parent run', pr: 'PR', calendar: 'Calendar' };
-// Phosphor "link" (regular weight, matches the GEAR_ICON convention
-// of a single fill path) — the one visual cue that a header badge is a run
-// link, not another kind of chip. The type label text (not color) is what
-// distinguishes related/blocked-by/superseded-by.
-const LINK_ICON = '<svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.95A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142,8,8,0,1,0,106.69,154a56,56,0,0,0,76.81-2.29l24.12-24.12A56.08,56.08,0,0,0,207.62,48.38Z"/></svg>';
 // Stored type keys are kebab-case (persisted contract); UI labels render the
 // spaced/human form. "Own" links use the label the linking run chose;
 // "linkedBy" (derived inverse, computed server-side) reads from the other
 // run's point of view.
 export const LINK_TYPE_LABELS = { related: 'Related', 'blocked-by': 'Blocked by', 'superseded-by': 'Superseded' };
 export const LINK_TYPE_INVERSE_LABELS = { related: 'Related', 'blocked-by': 'Blocks', 'superseded-by': 'Supersedes' };
-// One badge per own link + one per derived inverse link. A target missing from
-// the local `runs` list (deleted run) degrades to an inert muted <span> —
-// the header must never break on a dangling link.
-function linkBadgeHtml(type, targetId, labelMap) {
-  const label = labelMap[type] || type;
-  const target = runById(targetId);
-  if (!target) {
-    // Not focusable (nothing to navigate to) — the reason still needs to reach
-    // screen-reader users, not just mouse hover, so it's sr-only text, not
-    // only the title attribute.
-    // the dead-link state is the static chip; the live one below is its link
-    // form, so both badges come from the same component
-    return `<orc-chip class="link-badge link-badge-muted" title="${esc(label)} — this run is no longer available">${LINK_ICON}${esc(label)}<span class="sr-only"> (run no longer available)</span></orc-chip>`;
-  }
-  const title = (target.meta || {}).title || target.id;
-  // The accessible name is the slotted text, not an aria-label: the label would
-  // sit on the host and never reach the <a> inside the shadow root, so the run
-  // title rides along as sr-only text instead — the same announcement, on the
-  // element that actually takes focus.
-  return `<orc-chip class="link-badge" href="#${encodeURIComponent(targetId)}" title="${esc(label)}: ${esc(title)}">${LINK_ICON}${esc(label)}<span class="sr-only">: ${esc(title)}</span></orc-chip>`;
-}
-export function runLinkBadges(run) {
-  const meta = run.meta || {};
-  const own = Array.isArray(meta.links) ? meta.links : [];
-  const inverse = Array.isArray(meta.linkedBy) ? meta.linkedBy : [];
-  // A multi-repository run that split at Ship delivers through one child per
-  // repository, so each child is one badge away.
-  const split = Array.isArray(meta.splitChildren) ? meta.splitChildren : [];
-  return [
-    ...split.filter(c => c && c.runId && c.participantId).map(c => linkBadgeHtml(
-      c.participantId, c.runId, { [c.participantId]: `${c.participantId} run` })),
-    ...own.filter(l => l && l.runId && l.type).map(l => linkBadgeHtml(l.type, l.runId, LINK_TYPE_LABELS)),
-    ...inverse.filter(l => l && l.runId && l.type).map(l => linkBadgeHtml(l.type, l.runId, LINK_TYPE_INVERSE_LABELS)),
-  ];
-}
 export const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
 export const VID = /\.webm$/i;
 export let runs = [];
@@ -703,7 +663,7 @@ export function revealRailKey(key) {
 
 wireFunModeHost({ onAnnounce: announce, onSyncArtifacts: syncOpenArtifactThemes });
 
-export { TOAST_MS, showToast, toast, toastKept } from './toast.js';
+export { TOAST_MS, copyWithToast, showToast, toast, toastKept } from './toast.js';
 
 // Names an <orc-menu>'s trigger for screen readers and as its hover tooltip.
 // The tooltip goes on the trigger button: a title on the menu element itself
@@ -943,7 +903,7 @@ function swipeTravel(swipe, point) {
   return { dx, dy, sideways: Math.abs(dx) > dy * 1.5 };
 }
 export function canSwipeSettle(row) {
-  return row?.dataset.settleAction === 'settle' && !row.dataset.owner && !('settleAway' in row.dataset);
+  return (row?.dataset.settleAction === 'settle' || !!row?.dataset.archiveKey) && !('settleAway' in row.dataset);
 }
 // The list holds its redraws from orc:settle-swipe-start until orc:settle-swipe
 // is dealt with, so an update cannot replace the row in hand.

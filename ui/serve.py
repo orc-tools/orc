@@ -145,7 +145,7 @@ import run_lifecycle
 import project_settings
 from review_context import HOOK_GIT_ENV
 import merge_target
-from linked_pr import cli_delivery_supported, linked_pr_url
+from linked_pr import amp_choice, cli_delivery_supported, linked_pr_url
 from next_runs import bodies as pr_bodies
 import demo_mode
 import harnesses
@@ -291,6 +291,7 @@ cloud_worker = _lazy_module("cloud_worker")
 settings_backup = _lazy_module("settings_backup")
 peer_link = _lazy_module("peer_link")
 peer_view = _lazy_module("peer_view")
+linked_control = _lazy_module("linked_control")
 linked_launch = _lazy_module("linked_launch")
 linked_plan = _lazy_module("linked_plan")
 build_continuation = _lazy_module("build_continuation")
@@ -629,6 +630,11 @@ def send_push(title, body, **extra):
                        allowed=host.may_notify, **extra)
 
 
+# A message, an answer or a new run: sent from a phone, it says its owner has
+# left the computer (Notifications.note_phone_message).
+PHONE_MESSAGE_ROUTE = re.compile(r"/api/new-conversation|/runs/[^/]+/(?:chat-send|chat-send-now|answer-question)")
+
+
 def has_linked_views():
     return _is_loaded(LINK_VIEWS) and bool(LINK_VIEWS.all())
 
@@ -845,7 +851,7 @@ def cloud_harness_project_refusal(harness_id, config, project):
     return None
 
 
-def forward_project_run(target, data):
+def forward_project_run(target, data, opener=None):
     """Send once. A failed response may still mean the peer started the run."""
     peer = LINK.find(target["id"])
     if not peer:
@@ -853,7 +859,8 @@ def forward_project_run(target, data):
     name = peer.get("alias") or peer.get("name") or "the other computer"
     drop = {"repo", "account", "claudeAccount", "repeatPolicy", "requestId", "repeatOf"}
     payload = {k: v for k, v in data.items() if k not in drop}
-    payload.update(launchKey=target["key"], routedFrom=LINK.existing_peer_id() or "self")
+    payload.update(launchKey=target["key"], routedFrom=LINK.existing_peer_id() or "self",
+                   **({"opener": opener} if opener else {}))
     try:
         status, body = LINK.orc_request(
             "POST", "/api/new-conversation", payload, timeout=20, fingerprint=peer["fingerprint"]
@@ -951,23 +958,32 @@ def plugin_owned_thread_urls():
                 urls.add(link["url"])
 
     collect(scan_cached())
+    for _, rows in _cached_linked_lists(b'"threadLink"', include_whole=True):
+        collect(rows)
+    return urls
+
+
+def _cached_linked_lists(needle=None, *, include_whole=False):
+    """Only snapshots of current links. No peer requests, even in Separate mode."""
     if not LINK.enabled():
-        return urls
+        return
+    paths = ["/api/runs#part=live", "/api/runs#part=settled"]
+    if include_whole:
+        paths.append("/api/runs")
     for peer in LINK.peers():
         view = LINK_VIEWS.get(peer["fingerprint"])
         if not view:
             continue
-        for path in ("/api/runs#part=live", "/api/runs#part=settled", "/api/runs"):
+        for path in paths:
             entry = view.cache.get(path)
-            if not entry or b'"threadLink"' not in entry[1]:
+            if not entry or (needle and needle not in entry[1]):
                 continue
             try:
                 rows = json.loads(entry[1])
             except (ValueError, RecursionError):
                 continue
             if isinstance(rows, list):
-                collect(rows)
-    return urls
+                yield peer["fingerprint"], rows
 
 
 def plugin_cloud_project(harness_id, config, project):
@@ -1068,6 +1084,17 @@ def plugin_runtime_context(*, home=None, allow_network=None):
         'cloud_project': plugin_cloud_project,
         'project_deleting': lambda path: os.path.lexists(project_delete_journal_path(path)),
         'run_metas': lambda: run_metas(),
+        'invalidate_runs': lambda: invalidate_runs_body(),
+        'return_active': lambda opener, child: return_active(opener, child),
+        'return_claim': lambda opener: _whole_run_claim(opener),
+        'return_mutation': lambda child: run_mutation_lock(child),
+        'watch_return': lambda opener, child, project: watch_return(opener, child, project),
+        'return_news': lambda opener, thread, text, event: run_notes.watch_note(
+            CONFIG_DIR, "amp:" + thread, opener, text, event, opened=True),
+        'return_queued': lambda name: merge_queue_state(name).get("queued"),
+        'return_review_error': lambda name, meta, digest: delivery_binding_error(
+            name, meta, digest, require_expected_digest=True) if OWNS_NATIVE_APP and not IS_PREVIEW
+            else "Choose the local run on the host running Orc.",
         'listed_runs': plugin_listed_runs,
         'manual_steps': lambda run_id, meta: manual_steps_view(run_id, meta),
         'owned_thread_urls': plugin_owned_thread_urls,
@@ -4330,7 +4357,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
      on a light-DOM button. State fills (err, sent) keep the row's
      meaning at menu scale. */
   #orc-next orc-split-button button[slot="menu"] { display: flex; flex-direction: column;
-    align-items: flex-start; gap: 2px; width: 100%; min-height: 30px;
+    align-items: flex-start; gap: 2px; width: 100%; min-width: 230px; min-height: 30px;
     padding: 6px 10px; border-radius: 6px; background: transparent;
     color: var(--text, inherit); text-align: left; line-height: 1.35; }
   #orc-next orc-split-button button[slot="menu"]::after { inset: 0; }
@@ -4366,7 +4393,8 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     border-radius: 0 0 6px 6px; color: var(--muted-strong, #c7cfca); }
   /* A blocked item explains itself in place: a hover tooltip has nowhere to
      sit inside a scrolling menu panel. Its width never follows the
-     panel's: WebKit keeps the height a note wrapped to while it was closed. */
+     panel's, and the item has a least width, because WebKit keeps the height
+     text wrapped to while the menu was closed. */
   #orc-next .orc-next-menu-reason { display: block; width: max-content; max-width: 260px; font-size: 11px;
     line-height: 1.35; color: var(--muted-strong, #c7cfca); white-space: normal;
     overflow-wrap: anywhere; }
@@ -4374,7 +4402,7 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
   #orc-next.phone orc-split-button button[slot="menu"] {
     min-height: 44px; flex-shrink: 0; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
   #orc-next.phone orc-split-button::part(trigger) { min-width: 44px; }
-  #orc-next.phone .orc-ship-effect { color: var(--muted-strong); font-size: 12px; line-height: 1.35; }
+  #orc-next.phone .orc-ship-effect { font-size: 12px; }
   #orc-next .orc-next-action-wrap { position: relative; display: inline-flex; }
   #orc-next .orc-next-action-wrap.orc-next-explained { flex-direction: column;
     align-items: flex-end; gap: 4px; max-width: 100%; }
@@ -4632,22 +4660,10 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
     var phone = shell.matchMedia('(max-width: 700px), (max-height: 500px) and (pointer: coarse)');
     function syncPhone() {
       bar.classList.toggle('phone', phone.matches);
-      bar.querySelectorAll('[data-ship-effect]').forEach(syncEffect);
     }
     syncPhone();
     phone.addEventListener('change', syncPhone);
     window.addEventListener('pagehide', function () { phone.removeEventListener('change', syncPhone); }, { once: true });
-  }
-  function syncEffect(btn) {
-    var hint = btn.querySelector('.orc-ship-effect');
-    if (!phone || !phone.matches) {
-      if (hint) hint.remove();
-    } else if (!hint) {
-      hint = document.createElement('small');
-      hint.className = 'orc-ship-effect';
-      hint.textContent = btn.dataset.shipEffect;
-      btn.appendChild(hint);
-    }
   }
   if (cfg.checkoutWait) bar.classList.add('checkout-wait');
   var docked = !!cfg.feedback;
@@ -5505,9 +5521,12 @@ RECAP_ACTIONS_JS = ACTIONS_LAYOUT_CSS + b"""
         'merge-and-push': 'Merges and pushes to the remote.',
         yeet: 'Merges, pushes and settles this run.'
       }[a.shipAction];
-      if (effect && (merges || a.action === 'pr')) {
-        btn.dataset.shipEffect = effect;
-        syncEffect(btn);
+      // A merge that skips the deploy says that instead: its name covers the rest.
+      if (effect && !a.menuNote && (merges || a.action === 'pr')) {
+        var hint = document.createElement('small');
+        hint.className = 'orc-next-menu-reason orc-ship-effect';
+        hint.textContent = effect;
+        btn.appendChild(hint);
       }
     }
     // A blocked merge remains focusable so keyboard and assistive-tech users
@@ -8149,6 +8168,8 @@ def final_landing_actions_cfg(run_id, page=None, *, delivery_only=False):
     # (pending page), and an early click would paste a stray answer into
     # whatever the session is doing at that moment
     elif at_recap_stop:
+        if meta.get("openedByRun") and meta.get("ampThread"):
+            receipt_error = amp_choice(meta) or receipt_error
         automatic_delivery_required = isinstance(delivery_draft, dict)
         grouped = meta.get("delivery") is not None or automatic_delivery_required
         code_delivery_eligible, _delivery_head, _delivery_error = (
@@ -8561,6 +8582,8 @@ def ship_offer_view(run_id):
     if not cfg:
         return {"offer": None}
     blocked = (ship["enabled"] and ship["error"]) or ship_offer.blocked(cfg)
+    if meta.get("openedByRun") and meta.get("ampThread"):
+        blocked = amp_choice(meta) or blocked
     return {"offer": {"digest": cfg.get("authorityDigest") or digest, "blocked": blocked or None,
                       "button": None if blocked else ship_offer.button(cfg),
                       **ship_offer.evidence(os.path.join(RUNS, run_id))}}
@@ -9795,7 +9818,9 @@ def _open_linked_run(send, machine, key, data, *, opener_id, opener, kind, item)
                 os.unlink(old_path)
     request["requestId"] = receipt["requestId"]
     try:
-        status, body = send(machine, "launch-here", {"launchKey": key, "request": request, "attachments": []})
+        # Beside the request, so a retry stays the same request on an Orc that saved it without an opener.
+        status, body = send(machine, "launch-here", {"launchKey": key, "request": request, "attachments": [],
+                                                     "opener": opener_id})
     except peer_link.LinkError as exc:
         return {"error": str(exc)}
     child = body.get("runId")
@@ -10182,7 +10207,101 @@ def _opened_progress(rows, *, names=None, opener_id=None, detached=None):
                                                pending=run["id"] in pending, rows=by_plan.get(run["id"]))
 
 
-def runs_opened_by(opener_id, *, warnings=None):
+def return_active(opener, child):
+    try:
+        meta = run_watch_service().local_run(opener)
+    except ValueError:
+        return False
+    if meta.get("status") in ("cancelled", "superseded"):
+        return False
+    if not child:
+        return True
+    rows, detached = _relationship_state()
+    return rows is not None and child not in detached and opened_runs.opened_by(run_meta(child)) == opener
+
+
+def watch_return(opener, child, project):
+    if return_active(opener, child):
+        run_watch_service().watch(opener, child, opened="build", project=project)
+
+
+def opened_threads():
+    if not os.path.isfile(os.path.join(CONFIG_DIR, "amp-returns.db")):
+        return []
+    service = app_plugin_service("amp")
+    try:
+        return service.opened_threads() if hasattr(service, "opened_threads") else []
+    except (OSError, ValueError, sqlite3.Error):
+        return []
+
+
+def resolve_amp_thread(caller, target):
+    if not isinstance(target, str):
+        return
+    thread = target.removeprefix("https://ampcode.com/threads/")
+    if not re.fullmatch(r"T-[0-9A-Za-z-]{8,64}", thread):
+        return
+    for item in opened_threads():
+        if item["opener"] == caller and item["threadId"] == thread and return_active(caller, item["child"]):
+            return item
+    raise run_control.ControlError("This chat has no confirmed launch for that Amp thread.", 404)
+
+
+def _listed_linked_runs(opener_id, launches):
+    """Reconcile launch receipts with the lists Chat sees. A successful
+    launch may have failed to register its watch. Never use a cached row
+    to authorize a command or a note."""
+    found = {row["runId"]: row for row in launches}
+    own = LINK.existing_peer_id()
+    owners = {}
+    for peer, rows in _cached_linked_lists():
+        by_id = owners.setdefault(peer, {})
+        for row in rows:
+            if (isinstance(row, dict) and run_relationships.valid_run_id(row.get("id"))
+                    and isinstance(row.get("meta"), dict)):
+                by_id.setdefault(row["id"], row)  # live takes precedence over settled
+    for peer, by_id in owners.items():
+        for run_id, row in by_id.items():
+            meta = row["meta"]
+            address = run_watches.address(peer, run_id)
+            mark = meta.get(opened_runs.LINKED_KEY)
+            if (row.get("thread") or meta.get("route") == "orchestration-worker"
+                    or meta.get("status") in ("cancelled", "superseded")):
+                found.pop(address, None)
+                continue
+            if mark is not None:
+                fingerprint = mark.get("peer") if isinstance(mark, dict) else None
+                if (not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{16}(?:[0-9a-f]{48})?", fingerprint)
+                        or peer_link.peer_id(fingerprint) != own or mark.get("runId") != opener_id):
+                    found.pop(address, None)
+                    continue
+            elif address not in found:
+                continue
+            if address in found:
+                found[address]["title"] = meta.get("title") or run_id
+                continue
+            children = [child for child in meta.get("relationshipChildren") or ()
+                        if isinstance(child, dict) and child.get("sourceRunId") == run_id]
+            state = opened_runs.progress(
+                run_id, meta, opened_runs.builds_by_plan(children),
+                lambda child: by_id.get(child, {}).get("meta"),
+                pending=any(opened_runs.pending_builds(children)), rows=children)
+            # A cached plan alone cannot prove that Start work is still available.
+            if state["stage"] == "plan-ready":
+                state["stage"] = "unknown"
+            elif state["stage"] == "shipped" and state["kind"] == "plan":
+                progress = meta.get("planProgress")
+                if (isinstance(progress, dict) and type(progress.get("started")) is int
+                        and type(progress.get("steps")) is int and type(progress.get("skipped", 0)) is int
+                        and not plan_steps_all_taken(progress)):
+                    state["stage"] = "building"
+            for build in state["builds"]:
+                build["runId"] = run_watches.address(peer, build["runId"])
+            found[address] = {**state, "runId": address}
+    return list(found.values())
+
+
+def runs_opened_by(opener_id, *, warnings=None, include_cached=False):
     """Where each run `opener_id` opened has got to, oldest first."""
     if not run_relationships.valid_run_id(opener_id):
         return []
@@ -10199,7 +10318,19 @@ def runs_opened_by(opener_id, *, warnings=None):
             if waiting:
                 state["mergeFirst"] = waiting
     linked = run_watches.listing(CONFIG_DIR, opener_id, opened=True, warnings=warnings)
-    return sorted(local + linked, key=lambda state: state["runId"])
+    if include_cached:
+        linked = _listed_linked_runs(opener_id, linked)
+    result = sorted(local + linked, key=lambda state: state["runId"])
+    by_id = {item["runId"]: item for item in result}
+    for item in opened_threads():
+        if item["opener"] != opener_id:
+            continue
+        if not item["child"]:
+            result.append(item)
+        elif item["child"] in by_id:
+            by_id[item["child"]].update(threadId=item["threadId"], url=item["url"],
+                                        batch=item["batch"], position=item["position"])
+    return result
 
 
 def plan_step_reached_ship(meta):
@@ -11343,14 +11474,64 @@ def watched_plan_builds(meta):
     return stage if stage in ("building", "shipped", "build-failed") else None
 
 
+def watched_merge(meta):
+    """How a run's merge is going for whoever watches it, or None when it has none."""
+    data, error = _read_merge_queue(meta)
+    if error:
+        raise OSError(error)
+    entry = _queue_entry(data, meta["runId"])[1]
+    if merge_queue.merge_stopped(entry or {}, meta):
+        return "merge-stopped"
+    if entry is None:
+        return None
+    return "merging" if entry.get("claimToken") or meta.get("status") == "merging" else "building"
+
+
 def run_watch_service():
     return run_watches.Service(CONFIG_DIR, LINK, _stored_run_meta, lambda path: launch_project_row(path)["launchKey"],
-                               plan_builds=watched_plan_builds, runs_dir=RUNS)
+                               plan_builds=watched_plan_builds, merge=watched_merge, runs_dir=RUNS)
+
+
+def _has_local_opener(meta):
+    return bool(meta.get(opened_runs.META_KEY) or meta.get("parentRunId"))
+
+
+def _prompt_names_opener(run_id, chat):
+    text = (_START_PROMPTS.get(os.path.join(RUNS, run_id, "inputs", "start-prompt.txt")) or ("",))[0]
+    return bool(re.search(r'Run %s \("[^\n]*"\) opened this run because the user asked it to' % re.escape(chat), text))
+
+
+def _legacy_linked_opener(run_id, watchers):
+    """The prompt names a chat but not its computer. Ambiguous watches prove nothing."""
+    matches = [(peer, chat) for peer, chat in watchers if _prompt_names_opener(run_id, chat)]
+    if len(matches) == 1:
+        peer, chat = matches[0]
+        return {"peer": peer, "runId": chat}
+
+
+def run_opened_from(run_id, meta, peer, chat):
+    """Whether chat `chat` on linked computer `peer` opened this run, or the plan it builds."""
+    def opened(run_id, meta):
+        found = opened_runs.opened_from(meta, peer, chat)
+        if found is not None:
+            return found
+        if _has_local_opener(meta):
+            return False
+        # Opened before Orc saved the opener: that chat's own watch, and a launch prompt that names it.
+        return _prompt_names_opener(run_id, chat) and run_watches.watched_from(CONFIG_DIR, run_id, peer, chat)
+
+    if opened(run_id, meta):
+        return True
+    rows, detached = _relationship_state()
+    if run_id in detached:
+        return False
+    return any(opened(plan, _stored_run_meta(plan) or {}) for plan, builds in opened_runs.builds_by_plan(rows).items()
+               if run_id in builds)
 
 
 def run_note_label(run_id):
     """How a note names the run it came from: its repository and title."""
-    if run_id.startswith("@"):
+    if run_id.startswith(("@", "amp:")):
         return run_id
     meta = run_meta(run_id) or {}
     repo = os.path.basename(str(meta.get("mainRepoPath") or meta.get("repoPath") or "").rstrip("/"))
@@ -11433,18 +11614,31 @@ def deliver_opened_news(opener_id, notes):
         cancelled = True
     detached = _relationship_state()[1] or ()
     told = [note for note in notes if note["fromRunId"] not in detached]
+    if any(note["fromRunId"].startswith("amp:") for note in told):
+        accepted = read_follow_ups(opener_id).get("ampEvents", ())
+        told = [note for note in told if note.get("eventId") not in accepted]
+        owned = {"amp:" + item["threadId"] for item in opened_threads()
+                 if item["opener"] == opener_id and item["child"] not in detached}
+        told = [note for note in told if not note["fromRunId"].startswith("amp:") or note["fromRunId"] in owned]
     if told and not cancelled:
         states = runs_opened_by(opener_id)
         titles = {state["runId"]: state["title"] for state in states if state.get("title")}
-        latest = {note["fromRunId"]: note for note in told}
-        lines = ["%s: %s" % ("“%s” (%s)" % (titles[run_id], run_id) if run_id in titles else run_id, note["text"])
-                 for run_id, note in latest.items()]
+        latest = {note["eventId"] if note["fromRunId"].startswith("amp:") else note["fromRunId"]: note
+                  for note in told}
+        lines = []
+        for note in latest.values():
+            run_id = note["fromRunId"]
+            name = "“%s” (%s)" % (titles[run_id], run_id) if run_id in titles else run_id
+            if run_id.startswith("amp:"):
+                name = "Amp thread " + run_id[4:]
+            lines.append("%s: %s" % (name, note["text"]))
         if len(states) > 1:
             lines += ["", "Every run this chat opened:", opened_runs.overview(states)]
         _queue, error = queue_follow_up(
             opener_id, run_notes.marker({**told[-1], "text": "\n".join(lines)}, "note",
                                         run_note_label(told[-1]["fromRunId"]), OPENED_NEWS_TAIL),
-            source="orc-note", steer=True)
+            source="orc-note", steer=True,
+            event_ids=[note["eventId"] for note in told if str(note.get("eventId")).startswith("amp:")])
         if error:
             return
     for note in notes:
@@ -11457,7 +11651,7 @@ def start_waiting_plan_steps_for_watch_tick():
     for them or write into their sessions."""
     if not OWNS_NATIVE_APP or IS_PREVIEW or DEMO.active:
         return
-    if os.path.exists(os.path.join(CONFIG_DIR, run_watches.DB)):
+    if any(os.path.exists(os.path.join(CONFIG_DIR, name)) for name in (run_watches.DB, linked_control.DB)):
         start_run_watch_sweep()
     thread = PLAN_WAIT_SWEEP["thread"]
     if thread is not None and thread.is_alive():
@@ -11475,8 +11669,16 @@ def start_run_watch_sweep():
     global _RUN_WATCH_THREAD
     if _RUN_WATCH_THREAD is not None and _RUN_WATCH_THREAD.is_alive():
         return
-    _RUN_WATCH_THREAD = threading.Thread(target=run_watch_service().sweep, name="orc-run-watches", daemon=True)
+    _RUN_WATCH_THREAD = threading.Thread(target=sweep_linked_runs, name="orc-run-watches", daemon=True)
     _RUN_WATCH_THREAD.start()
+
+
+def sweep_linked_runs():
+    try:
+        RUN_CONTROL_SERVICE.check_unanswered()
+    except (run_control.ControlError, *run_watches.STORE_ERRORS) as exc:
+        print("orc-ui: could not check unanswered run controls: %s" % exc, file=sys.stderr)
+    run_watch_service().sweep()
 
 
 def sweep_plugin_waiting_runs():
@@ -16591,6 +16793,7 @@ def start_early_resolution(run_id):
         early_resolution.write_state(run_dir, "failed", entry["head"], detail=detail)
         _append_merge_log(run_id, "Resolve now not dispatched: %s" % delivery.error[1])
         return "Could not reach the run's session: %s" % detail
+    run_watches.merge_retried(CONFIG_DIR, run_id)
     _append_merge_log(run_id, "Resolve now sent: the session prepares the conflict fix")
     return None
 
@@ -16725,6 +16928,14 @@ def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_diges
         # The queued run merges where this click said, whatever the project's
         # pin says by the time it reaches the front.
         target = picked or run_merge_branch(meta)[0]
+        if meta.get("ampThread") and meta.get("openedByRun"):
+            if reason := amp_choice(meta):
+                return None, reason
+            tip = merge_target.branch_tip(repo, target)[0]
+            try:
+                run_checks.require_amp_integration(os.path.join(RUNS, run_id), meta, head, tip)
+            except run_checks.CheckError as error:
+                return None, str(error)
         before = meta.get(merge_target.KEY)
         frozen = bool(target)
         if frozen and before != target:
@@ -16750,6 +16961,7 @@ def enqueue_merge(run_id, expected_receipt_digest=None, expected_authority_diges
             return None, str(exc)
     if consent.settle:
         sidebar_settled.forget_unsettled(CONFIG_DIR, run_id)
+    run_watches.merge_retried(CONFIG_DIR, run_id)
     _wake_merge_queue()
     _remember_queued_merge_branch(meta, target, picked)
     return state, None
@@ -16820,6 +17032,11 @@ def merge_candidate(run_id):
         return refuse("run not found")
     if meta.get("lifecycleVersion") not in (3, 4):
         return refuse("run predates the merge queue")
+    if meta.get("openedByRun") and meta.get("ampThread"):
+        if reason := amp_choice(meta):
+            return refuse(reason)
+        if not at_final_landing_stop(meta):
+            return refuse("Ask the returned run to finish its local checks and open Ship review, then retry.")
     if not at_final_landing_stop(meta):
         return refuse("not waiting at its Ship gate")
     if not _offer_merge_to_main(meta):
@@ -16891,6 +17108,7 @@ def retry_merge_queue_recovery(run_id):
                 state = _queue_state_from(meta, _merge_protocol(meta).read())
             except (OSError, merge_queue.ProtocolError) as exc:
                 return None, str(exc)
+            run_watches.merge_retried(CONFIG_DIR, run_id)
             _wake_merge_queue()
             return state, None
         try:
@@ -16898,6 +17116,7 @@ def retry_merge_queue_recovery(run_id):
             state = _queue_state_from(meta, data)
         except (OSError, merge_queue.ProtocolError) as exc:
             return None, str(exc)
+    run_watches.merge_retried(CONFIG_DIR, run_id)
     _wake_merge_queue()
     return state, None
 
@@ -17391,6 +17610,7 @@ def repair_and_retry_merge(run_id):
         _idx, entry = _queue_entry(data, run_id)
         if entry is None:
             return None, "run is no longer in the merge queue; approval no longer applies"
+    run_watches.merge_retried(CONFIG_DIR, run_id)
     detail = _merge_helper_attempt(run_id, ["--repair-generated"])
     if detail and MERGE_LOCK_CONTENDED in detail:
         time.sleep(MERGE_HELPER_RETRY_DELAY)
@@ -20648,6 +20868,8 @@ def _follow_up_state(data):
              if isinstance(item, dict) and isinstance(item.get("id"), str)
              and isinstance(item.get("text"), str)]
     state = {"items": items, **_follow_up_hold(data)}
+    if isinstance(data.get("ampEvents"), list):
+        state["ampEvents"] = data["ampEvents"]
     if follow_up_queue.projection(data) == "uncertain":
         state["held"] = state["uncertain"] = True
         state.pop("focusPaused", None)
@@ -21793,7 +22015,7 @@ def flush_follow_up_queues_for_watch_tick(names):
             pass
 
 
-def queue_follow_up(run_id, text, *, source=None, steer=False, orc=False, replace_source=None):
+def queue_follow_up(run_id, text, *, source=None, steer=False, orc=False, replace_source=None, event_ids=None):
     """Append one note to the run's follow-up queue. Returns the queue, or
     None and a (code, message) error. A ``steer`` note goes straight to a
     running warm Claude turn when it can (the returned queue then carries
@@ -21804,7 +22026,12 @@ def queue_follow_up(run_id, text, *, source=None, steer=False, orc=False, replac
     source are replaced atomically."""
     with follow_up_lock(run_id):
         state = read_follow_ups(run_id)
-        steer_id = steer and replace_source is None and steer_running_turn(run_id, state, text, source=source, orc=orc)
+        if event_ids:
+            accepted = state.get("ampEvents", [])
+            if all(key in accepted for key in event_ids):
+                return state, None
+            state["ampEvents"] = (accepted + event_ids)[-256:]
+        steer_id = steer and not event_ids and replace_source is None and steer_running_turn(run_id, state, text, source=source, orc=orc)
         if steer_id:
             queued, error = dict(state, steered=True, steerId=steer_id), None
         else:
@@ -22702,6 +22929,9 @@ def run_chat_payload(run_id, cursor=None, *, can_copy_secrets=True):
                         and not deploys.record(run_meta(offer["runId"]))):
                     change["deployOffer"] = offer
     payload["runActions"] = run_control.changes(CONFIG_DIR, run_id=run_id)
+    # Older owners did not record openedByLinked. Only a watch saved by
+    # the launch itself identifies the other end without reading its prompt.
+    payload["linkedLaunches"] = run_watches.linked_index(CONFIG_DIR)[0].get(run_id, [])
     payload["walkthroughs"] = side_chat.walkthrough_badges(Path(RUNS) / run_id, meta)
     # The Automations plugin's cards, each where it was asked for: the watches
     # this run set and the automations it added.
@@ -23050,9 +23280,19 @@ def show_ticked_steps(run_ids):
         broadcast_ui({"type": "chat", "runId": run_id}, run_id=run_id)
 
 
-def remember_secret(name, run_id=None):
+def watch_expiring_secrets():
+    while True:
+        try:
+            for name in keychain_secrets.expire(CONFIG_DIR):
+                SECRET_FOUND.pop(name, None)
+        except Exception as error:
+            print("orc-ui: could not delete an expired secret: %s" % error, file=sys.stderr)
+        time.sleep(15)
+
+
+def remember_secret(name, run_id=None, expires=None):
     """List a secret just saved, and tick it off on every run waiting for it."""
-    keychain_secrets.remember(CONFIG_DIR, name, run_id=run_id)
+    keychain_secrets.remember(CONFIG_DIR, name, run_id=run_id, expires=expires)
     SECRET_FOUND.pop(name, None)
     ticked = []
     for waiting in runs_with_open_steps():
@@ -26447,7 +26687,7 @@ def sync_live_build_worktrees_for_watch_tick(names, metas):
         if (meta.get("phase") != "build"
                 or run_lifecycle.continuation_locked(meta)
                 or meta.get("turnStart")  # Only an explicit sync can move a historical starting point.
-                or meta.get("ampThread")  # Amp's checks ran at its own head.
+                or (meta.get("ampThread") and not meta.get("openedByRun"))
                 or meta.get("status") not in ("running", "escalated")
                 or not meta.get("branch")
                 or not meta.get("buildBaseCommit")):
@@ -32804,6 +33044,7 @@ def scan():
         names = _run_names()
         local_ids = frozenset(names)
     latest_notes = run_notes.latest_for_sidebar(CONFIG_DIR)
+    linked_watchers = run_watches.linked_index(CONFIG_DIR)[1]
     focus = focus_marks(power_mode.read_focus(CONFIG_DIR))
     controls = _SidebarControls()
     app_health = controls.app_health
@@ -32821,7 +33062,8 @@ def scan():
         if snap["shelfStamp"] is None or snap["shelfStamp"] != shelf_stamp:
             thawed |= {rid for rid in kept if type(settled_runs.get(rid)) not in (int, float)}
         for now_held, then_held in ((app_health, snap["frozenAppHealth"]), (focus, snap["focus"]),
-                                    (latest_notes, snap["notes"]), (unread_marks, snap["unread"])):
+                                    (latest_notes, snap["notes"]), (unread_marks, snap["unread"]),
+                                    (linked_watchers, snap["linkedWatchers"])):
             if now_held is not then_held:
                 thawed |= {rid for rid in now_held.keys() | then_held.keys()
                            if rid in kept and now_held.get(rid) != then_held.get(rid)}
@@ -33009,6 +33251,10 @@ def scan():
         run_dir = runs_prefix + name
         text = raw_texts.get(name)
         raw_meta = raw_metas[name]
+        legacy_opener = None
+        if (name in linked_watchers and raw_meta.get(opened_runs.LINKED_KEY) is None
+                and not _has_local_opener(raw_meta)):
+            legacy_opener = _legacy_linked_opener(name, linked_watchers[name])
         parent = parent_row.get(name)
         fallback_title = plan_build_fallback_title(raw_meta, parent, raw_metas)
         children = children_of.get(name)
@@ -33054,7 +33300,7 @@ def scan():
                     children_statuses, focus.get(name), app_health.get(name),
                     _row_app_servers_key(raw_meta), question_projects.get(name),
                     group_signature, fallback_title, has_stream,
-                    is_detached, detached_forks)
+                    is_detached, detached_forks, legacy_opener)
                 settled_mtimes = _settled_row_mtimes(run_dir, prev_mtimes, keep_archive=unchecked)
                 reuse_key = settled_row_key(text, generation, settled_own, settled_mtimes)
                 reused = settled_row_reused(
@@ -33127,7 +33373,7 @@ def scan():
                 _row_app_servers_key(raw_meta), question_projects.get(name),
                 tasks_running, task_wait, parent_mockup_mtime, fallback_title,
                 controls.has_stream_catalog(raw_meta),
-                is_detached, detached_forks, follow_up_key)
+                is_detached, detached_forks, legacy_opener, follow_up_key)
         if live_key is not None:
             reused_live, live_ver = live_row_reused(
                 name, live_key, now, row_inputs,
@@ -33289,6 +33535,8 @@ def scan():
             meta, name, raw_metas, links_out, links_in,
             children_of, parent_row, question_run, latest_notes,
             detached_ids=detached_ids)
+        if legacy_opener:
+            meta[opened_runs.LINKED_KEY] = legacy_opener
         # Both gates present the same manual Ship actions in the run list.
         if meta.get("phase") == run_lifecycle.SHIP_REVIEW:
             meta["phase"] = SHIP_PHASE
@@ -33507,13 +33755,26 @@ def scan():
             SETTLED_SNAPSHOT.update(
                 snap, written=object(), runsDirKey=runs_dir_key, allNames=names, localIds=local_ids,
                 activeNames=active_names, shelfStamp=shelf_stamp, rels=rels, focus=focus,
-                notes=latest_notes, unread=shown_marks, frozenAppHealth=app_health)
+                notes=latest_notes, linkedWatchers=linked_watchers, unread=shown_marks, frozenAppHealth=app_health)
     if stored:
         # A second write to the same run during the scan still needs a refresh.
         with SCAN_SETTLED_DIRTY_LOCK:
             for key, mark in dirty.items():
                 if key[0] == RUNS and SCAN_SETTLED_DIRTY.get(key) is mark:
                     del SCAN_SETTLED_DIRTY[key]
+    by_chat = collections.defaultdict(list)
+    for item in opened_threads():
+        if not item["child"]:
+            by_chat[item["opener"]].append(item)
+    if by_chat:
+        def with_threads(row):
+            threads = by_chat.get(row["id"])
+            return {**row, "meta": {**row["meta"], "openedAmp": threads}} if threads else row
+
+        active_ids = {r["id"] for r in active_rows}
+        runs = [with_threads(row) for row in runs]
+        active_rows = [row for row in runs if row["id"] in active_ids]
+        snapshot_token = None
     with LAST_SCAN_VERSIONS_LOCK:
         LAST_SCAN_VERSIONS["payload"] = runs
         LAST_SCAN_VERSIONS["versions"] = row_versions
@@ -36852,6 +37113,11 @@ def watch_runs():
                 prev_all_names = all_name_set
                 if runs_changed:
                     _invalidate_runs_from_watcher()
+                if runs_schedules():
+                    try:
+                        notifications().release_held(event_alerts.choices(config))
+                    except (ValueError, OSError) as error:
+                        print("Orc held phone alerts: %s" % error, file=sys.stderr)
                 # Use the same write counter as the sidebar. A write during a
                 # scan stays outstanding, and idle ticks need no extra scan.
                 if (runs_schedules() and (event_alerts.watching(event_alerts.choices(config), has_linked_views())
@@ -38276,6 +38542,7 @@ def scan_projects(config, runs=None, settings_details=True, include_last_edited=
     ))
 
 
+RECENT_PROJECTS_TTL = 10.0
 CONFIG_PROJECTS_CACHE = {"key": None, "at": 0.0, "value": None}
 CONFIG_PROJECTS_LOCK = threading.Lock()
 
@@ -38291,24 +38558,29 @@ def _config_projects_sig(config):
     return (repo_keys, order)
 
 
-def _config_projects(config, *, include_last_edited=True):
+def _config_projects(config, *, include_last_edited=True, recent_ok=False):
+    """recent_ok lets run times lag by RECENT_PROJECTS_TTL. Callers that choose
+    where a run goes need them current."""
     now = time.monotonic()
+    ttl = RECENT_PROJECTS_TTL if recent_ok else SCAN_CACHE_TTL
     runs = None
     with SCAN_CACHE_LOCK:
         if (SCAN_CACHE["payload"] is not None
                 and SCAN_CACHE.get("runsDir") == RUNS
-                and SCAN_CACHE.get("writes") == RUN_WRITES["count"]
-                and now - SCAN_CACHE["at"] < SCAN_CACHE_TTL):
+                and (recent_ok or SCAN_CACHE.get("writes") == RUN_WRITES["count"])
+                and now - SCAN_CACHE["at"] < ttl):
             runs = SCAN_CACHE["payload"]
             runs_key = ("scan", id(runs), SCAN_CACHE["writes"])
+        elif recent_ok:
+            runs_key = ("dir",)
         else:
             runs_key = ("dir", stat_cache.optional_file_key(RUNS), RUN_WRITES["count"])
-    cache_key = (RUNS, bool(include_last_edited), _config_projects_sig(config), runs_key,
+    cache_key = (RUNS, bool(include_last_edited), recent_ok, _config_projects_sig(config), runs_key,
                  stat_cache.optional_file_key(_computer_choices_path()))
     with CONFIG_PROJECTS_LOCK:
         if (CONFIG_PROJECTS_CACHE["key"] == cache_key
                 and CONFIG_PROJECTS_CACHE["value"] is not None
-                and now - CONFIG_PROJECTS_CACHE["at"] < SCAN_CACHE_TTL):
+                and now - CONFIG_PROJECTS_CACHE["at"] < ttl):
             return CONFIG_PROJECTS_CACHE["value"]
     value = scan_projects(config, runs=runs, include_last_edited=include_last_edited)
     picked_at = computer_picked_at()
@@ -40638,7 +40910,7 @@ def _run_control_enqueue_merge(run_id, digest, merge_branch=None):
     meta = run_meta(run_id)
     action = ship_action(meta)
     version = meta.get("lifecycleVersion")
-    return enqueue_merge(
+    result, error = enqueue_merge(
         run_id,
         digest if version == 3 else None,
         digest if version == 4 else None,
@@ -40646,6 +40918,15 @@ def _run_control_enqueue_merge(run_id, digest, merge_branch=None):
         delivery_action=action,
         merge_branch=merge_branch,
     )
+    if error and error.startswith("Target moved.") and meta.get("ampThread") and not merge_branch:
+        _, failed = queue_follow_up(
+            run_id, "Sync the returned Amp build with the latest target, resolve conflicts in this run, "
+            "repeat local integration checks and stop at fresh Ship review. Do not deliver.",
+            source="amp-sync", replace_source="amp-sync")
+        if not failed:
+            flush_follow_ups(run_id)
+            error = "Updating the Amp run and repeating checks. Recheck the new Ship offer before merging."
+    return result, error
 
 
 def _run_control_set_settled(run_id, settled):
@@ -40853,6 +41134,17 @@ def _run_control_ship_when_done(run_id, enabled):
     return None
 
 
+def _run_control_tell_chat(chat, sender, text, event_id):
+    run_notes.watch_note(CONFIG_DIR, sender, chat, text, event_id, opened=True)
+
+
+def _run_control_project_key(run_id):
+    """The project a linked computer names to watch this run, or None. A merge
+    already happened by the time this is asked, so it never raises."""
+    with contextlib.suppress(ValueError, OSError):
+        return launch_project_row(run_notes.local_project(run_id, run_meta(run_id) or {}, config_dir=CONFIG_DIR))["launchKey"]
+
+
 def _run_control_ship_pr(run_id, pr_action, digest, gate="ship"):
     return run_pr_cli(run_id, ["--authority", digest, "--action", pr_action, "--gate", gate])
 
@@ -40878,6 +41170,10 @@ RUN_CONTROL_SERVICE = _LazyObject(
         "is_linked_request": lambda handler: bool(handler.headers.get(peer_view.LINKED_HEADER)),
         "link": lambda: LINK,
         "machines": plugin_linked_computers,
+        "opened_from": run_opened_from,
+        "project_key": _run_control_project_key,
+        "follow_run": lambda chat, target, key: run_watch_service().follow(chat, target, key),
+        "tell_chat": _run_control_tell_chat,
         "local_codex_thread": local_codex_thread,
         "codex_owner": lambda thread: delegation_policy.session_meta_in(RUNS, thread, "codex"),
         "process_table": _process_table,
@@ -40892,6 +41188,7 @@ RUN_CONTROL_SERVICE = _LazyObject(
         "ship_action": ship_action,
         "linked_pr_url": linked_pr_url,
         "merge_queue_state": merge_queue_state,
+        "resolve_amp": resolve_amp_thread,
         "merge_candidate": merge_candidate,
         "enqueue_merge": _run_control_enqueue_merge,
         "enqueue_merge_batch": enqueue_merge_batch,
@@ -41380,7 +41677,7 @@ class ApplicationHandler:
             "/evals-panel.css", "/evals-site.css", "/factory.css", "/feedback-point.css", "/files-browser.css", "/image-markup.css",
             "/home-action-editor.css", "/home-prompt.css", "/laid-out-notice.css", "/landing-actions.js", "/loading-scenes.css", "/laptop-cover.js", "/markdown-editor.css", "/marked.min.js", "/mcp-tab.css",
             "/md-callouts.css", "/notes-board.css", "/md-callouts.js", "/md-copy.js", "/mobile-assistant.css", "/mobile-shell.css", "/model-upgrades.css", "/notification-inbox.css",
-            "/orc-aliases.css", "/orchestrate.css", "/pair-viewer.css", "/plan-page.css", "/project-home.css", "/provider-usage.css",
+            "/orc-aliases.css", "/opened-runs.css", "/orchestrate.css", "/pair-viewer.css", "/plan-page.css", "/project-home.css", "/project-order.css", "/provider-usage.css",
             "/qa-window.css", "/qa-tab.css", "/qa-director.css", "/qa-inspector.css", "/qa-page.css", "/rail-about.css", "/ready-fanfare.wav", "/ready-page.css", "/run-gallery.css", "/runback.css", "/run-content.css", "/run-header.css", "/run-sidebar.css", "/plugin-threads.css",
             "/run-prompts.css", "/run-terminal.css", "/screen-transitions.css", "/search-filter-picker.css", "/settings.css", "/shell-base.css", "/shell-dialogs.css",
             "/sidebar-batches.css", "/sidebar-footer.css", "/skills.css", "/table-resize.js", "/theme-creator.css", "/theme-page.css", "/theme-prepaint.js", "/theme-preview.css", "/toast.css", "/waterfall.css", "/welcome.css", "/world.css", "/yeet-preview.html",
@@ -41479,7 +41776,7 @@ class ApplicationHandler:
             if not os.path.isfile(full):
                 return self.send_error(404)
             return self.send_file(full)
-        if path in ("/assets/persona/asleep.webp", "/assets/persona/pip.webp"):
+        if path in ("/assets/persona/asleep.webp", "/assets/persona/pip.webp", "/assets/persona/usage-sulk.webp"):
             full = os.path.join(os.path.dirname(HERE), "assets", "persona", os.path.basename(path))
             return self.send_viewer_asset(full, ctype="image/webp")
         if path in ("/assets/persona/gary.png", "/assets/persona/sheila.png"):
@@ -41697,7 +41994,11 @@ class ApplicationHandler:
             if not cwd:
                 return self.send_error(404)
             if path == "/api/project-preview":
-                return self.send_body(json.dumps(project_preview.preview(cwd)).encode(), "application/json")
+                body = json.dumps(project_preview.preview(cwd)).encode()
+                etag = '"%s"' % hashlib.sha256(body).hexdigest()[:16]
+                if self.headers.get("If-None-Match") == etag:
+                    return self._respond(304, extra_headers={"ETag": etag})
+                return self._respond(200, body, "application/json", {"ETag": etag})
             full = resolve_project_icon(cwd)
             try:
                 with open(full, "rb") as f:
@@ -42270,7 +42571,7 @@ class ApplicationHandler:
             resp = {
                 "config": webhooks.public(without_asset_secrets(config)),
                 "configMtime": config_mtime,
-                "projects": _config_projects(config, include_last_edited=not slim),
+                "projects": _config_projects(config, include_last_edited=not slim, recent_ok=slim),
                 "defaultPrBodyInstructions": project_settings.DEFAULT_PR_BODY_INSTRUCTIONS,
                 "prPushAction": pr_push_action(),
                 "selfId": LINK.existing_peer_id(),
@@ -42913,6 +43214,10 @@ class ApplicationHandler:
         if not _origin_may_mutate(self.headers):
             raise peer_link.LinkError(403, "cross-site request rejected")
         data = self.read_json_object(1024 * 1024)
+        shown = self.headers.get(peer_view.VIEW_HEADER) or "self"
+        if data and isinstance(data.get("draftRevision"), str):
+            return self._link_json(200, peer_view.window_transfers.draft_receipt(
+                data["draftRevision"], shown, data.get("saved") is True))
         if not data or not (isinstance(data.get("take"), str) or
                             ("take" not in data and isinstance(data.get("target"), str)
                              and isinstance(data.get("payload"), dict))):
@@ -42921,7 +43226,6 @@ class ApplicationHandler:
             view = self._linked_window(data["target"])
             if "port" in data and data["port"] != str(view.view_port):
                 raise peer_link.LinkError(409, "This laptop is unavailable. Refresh and try again.")
-        shown = self.headers.get(peer_view.VIEW_HEADER) or "self"
         return self._link_json(200, peer_view.transfer_draft(data, shown, PORT, self._linked_window))
 
     def link_launch(self, action):
@@ -43129,7 +43433,8 @@ class ApplicationHandler:
             request["launchKey"] = key
         else:
             request.pop("launchKey", None)
-        return self.start_run(request, composer=True, linked_start=True, identity_prompt=identity_prompt)
+        return self.start_run(request, composer=True, linked_start=True, identity_prompt=identity_prompt,
+                              meta_fields=self.linked_opener(data))
 
     def _link_json(self, status, payload):
         return self._respond(status, json.dumps(payload).encode(), "application/json")
@@ -43158,7 +43463,7 @@ class ApplicationHandler:
                 and not self.headers.get(peer_view.VIEW_HEADER)):
             _link_system_mode = reported
         status = LINK.status()
-        if self._wifi_owner():
+        if self._at_this_computer():
             status["wifi"] = WIFI_PHONES.status()
         views = {view.view_id: view for view in LINK_VIEWS.all()}
         for peer in status["peers"]:
@@ -43191,7 +43496,8 @@ class ApplicationHandler:
             else link_version_sync((main or {}).get("id")), account=link_account_status())
         return status
 
-    def _wifi_owner(self):
+    def _at_this_computer(self):
+        """A window of this Orc on this computer, not a phone, a preview or a linked computer."""
         return (LAN_ELIGIBLE and not IS_PREVIEW and not DEMO.active and _local_desktop_request(self)
                 and not self.headers.get(peer_view.VIEW_HEADER) and not LINK.tunnel_peer(self.client_address))
 
@@ -43199,9 +43505,16 @@ class ApplicationHandler:
         if not LAN_ELIGIBLE:
             raise peer_link.LinkError(409, "Only the Orc that owns Orc.app can link laptops.")
         if action == "wifi":
-            if not self._wifi_owner():
+            if not self._at_this_computer():
                 raise peer_link.LinkError(403, "Pair phones on this computer.")
             return WIFI_PHONES.action(data.get("action"), data.get("id"))
+        if action == "linked-control":
+            if not self._at_this_computer() or isinstance(self, operations.ApplicationRequest):
+                raise peer_link.LinkError(403, "Change this on the computer that owns the runs.")
+            if not isinstance(data.get("allowed"), bool):
+                raise ValueError
+            LINK.set_controls_allowed(data["allowed"])
+            return self.link_status()
         if action == "inbox":
             if self.headers.get(peer_view.VIEW_HEADER):
                 raise peer_link.LinkError(403, "Only local windows can report notifications.")
@@ -44416,7 +44729,8 @@ class ApplicationHandler:
 
     def get_secrets(self):
         try:
-            entries = [dict(entry, present=keychain_secrets.exists(entry["name"]))
+            entries = [dict({key: entry[key] for key in entry if key != "check"},
+                            present=keychain_secrets.exists(entry["name"]))
                        for entry in keychain_secrets.saved(CONFIG_DIR)]
         except (OSError, subprocess.SubprocessError):
             return self.json_error(503, "The %s is unavailable." % keychain_secrets.STORE, True)
@@ -44431,19 +44745,35 @@ class ApplicationHandler:
         if data is None:
             return self.json_error(400, "expected an object")
         name = data.get("name")
+        expires = None
         try:
             if delete:
                 keychain_secrets.delete(name)
                 keychain_secrets.forget(CONFIG_DIR, name)
                 SECRET_FOUND.pop(name, None)
             else:
-                keychain_secrets.save(name, data.get("value"))
-                remember_secret(name)
+                if data.get("minutes") is not None:
+                    expires = keychain_secrets.expiry(keychain_secrets.validate_value(data.get("value")), data["minutes"])
+                try:
+                    keychain_secrets.save(name, data.get("value"), replace=data.get("replace") is not False)
+                except keychain_secrets.SecretExists:
+                    # The same key pasted again is already saved.
+                    if keychain_secrets.read(name) != data.get("value"):
+                        return self.json_error(409, "%s already holds a different key." % name, False)
+                    # It may be in use already, so its time is never cut short.
+                    before = next((entry for entry in keychain_secrets.saved(CONFIG_DIR) if entry["name"] == name), {})
+                    if expires and before.get("expiresAt", "9") > expires["expiresAt"]:
+                        expires = {key: before[key] for key in expires if key in before}
+                remember_secret(name, expires=expires)
         except keychain_secrets.SecretError as exc:
             return self.json_error(400, str(exc), False)
         except (OSError, subprocess.SubprocessError):
             return self.json_error(503, "The %s is unavailable." % keychain_secrets.STORE, True)
-        return self.send_body(json.dumps({"ok": True, "name": name}).encode(), "application/json")
+        return self.send_body(json.dumps({
+            "ok": True, "name": name, **({} if delete else {
+                "reference": keychain_secrets.reference(name, (expires or {}).get("expiresAt")),
+                "expiresAt": (expires or {}).get("expiresAt")}),
+        }).encode(), "application/json")
 
     def post_secret_request(self, run_id):
         """The agent learns only the secret's name and whether it was saved."""
@@ -45421,6 +45751,8 @@ class ApplicationHandler:
             return self.json_error(403, 'cross-site request rejected', code='cross_site')
         if self.demo_fixture("POST", path):
             return
+        if self._on_lan() and runs_schedules() and PHONE_MESSAGE_ROUTE.fullmatch(path):
+            notifications().note_phone_message()
         if path in ("/api/project-clone", "/api/integrations/github"):
             return GITHUB_SERVICE.handle(self, "POST", path)
         if dispatch_host_service(self, "POST", path):
@@ -45499,9 +45831,13 @@ class ApplicationHandler:
         if path == "/api/installer/open":
             return self.post_open_installer()
         if path == "/api/presence":
-            payload = self.read_json_object(256)
-            if payload is None or not isinstance(payload.get("focused"), bool):
+            payload = self.read_json_object(1024)
+            idle, run_id = (payload or {}).get("idle"), (payload or {}).get("run", "")
+            if (payload is None or not isinstance(payload.get("focused"), bool) or not isinstance(run_id, str)
+                    or idle is not None and not (type(idle) in (int, float) and 0 <= idle < math.inf)):
                 return self.json_error(400, "Invalid presence.")
+            if runs_schedules():
+                notifications().note_presence(run_id, idle, self._on_lan())
             try:
                 note_window_focus(payload["focused"])
             except OSError as error:
@@ -45522,14 +45858,7 @@ class ApplicationHandler:
             payload = self.read_json_object(1024)
             if payload is None or ("version" in payload and not isinstance(payload["version"], str)):
                 return self.json_error(400, "Invalid update version.")
-            if "autoUpdate" in payload and not isinstance(payload["autoUpdate"], bool):
-                return self.json_error(400, "Invalid automatic updates choice.")
             error = install_release_update(payload.get("version"))
-            if not error and payload.get("autoUpdate"):
-                try:
-                    write_config_saved(lambda config: {**config, "ui": {**(config.get("ui") or {}), "autoUpdate": True}})
-                except OSError as save_error:
-                    return self.json_error(500, "The update started, but Orc couldn't save Automatic updates: %s" % save_error)
             if error:
                 return self.json_error(409, error)
             return self.send_body(json.dumps(desktop_update_status(True)).encode(), "application/json")
@@ -48147,7 +48476,7 @@ class ApplicationHandler:
             return self.json_error(403, "Open these runs from orc-start-run.")
         if data.get("list") is True:
             warnings = []
-            runs = runs_opened_by(run_id, warnings=warnings)
+            runs = runs_opened_by(run_id, warnings=warnings, include_cached=True)
             return self.send_body(json.dumps({
                 "ok": True, "runs": runs, **({"warnings": warnings} if warnings else {})}).encode(), "application/json")
         if "order" in data:
@@ -48801,7 +49130,15 @@ class ApplicationHandler:
             return self.json_error(400, "invalid JSON")
         if not isinstance(data, dict):
             return self.json_error(400, "expected an object")
-        return self.start_run(data, composer=True)
+        return self.start_run(data, composer=True, meta_fields=self.linked_opener(data))
+
+    def linked_opener(self, data):
+        """Which chat on a linked computer opened the run this request starts, for its
+        meta. The admitted tunnel names the computer. That chat may control the run
+        later (ui/run_control.py)."""
+        opener = data.pop("opener", None)
+        peer = run_relationships.valid_run_id(opener) and LINK.tunnel_peer(self.client_address)
+        return {opened_runs.LINKED_KEY: {"peer": peer["fingerprint"], "runId": opener}} if peer else None
 
     def send_composer_repeat(self, reply, request_id, queued=None):
         if not reply:
@@ -48926,7 +49263,7 @@ class ApplicationHandler:
             project = configured_repo_cwd(data["repo"])
             target = project and latest_project_target(project, read_config()[0])
             if target:
-                status, body = forward_project_run(target, data)
+                status, body = forward_project_run(target, data, (meta_fields or {}).get(opened_runs.META_KEY))
                 return self._respond(status, json.dumps(body).encode(), "application/json")
         if not external and agent not in NEW_CONV_AGENTS:
             return self.json_error(400, harnesses.refusal(agent))
@@ -50700,6 +51037,10 @@ def link_forgotten(reason, peer):
         run_watches.forget(CONFIG_DIR, peer["fingerprint"])
     except run_watches.STORE_ERRORS as exc:
         print(f"orc-ui: could not schedule watch cleanup: {exc}", file=sys.stderr)
+    try:
+        RUN_CONTROL_SERVICE.forget_linked(peer["fingerprint"], peer.get("alias") or peer["name"])
+    except run_watches.STORE_ERRORS as exc:
+        print(f"orc-ui: could not close linked run controls: {exc}", file=sys.stderr)
     return dropped
 
 
@@ -51090,6 +51431,7 @@ def start_daemon_background_tasks():
         threading.Thread(target=watch_runs, daemon=True).start()
         threading.Thread(target=watch_settled_workers, daemon=True).start()
         threading.Thread(target=watch_shelf, name="orc-shelf-check", daemon=True).start()
+        threading.Thread(target=watch_expiring_secrets, name="orc-expiring-secrets", daemon=True).start()
         threading.Thread(target=warm_activity_caches, name="orc-activity-warm", daemon=True).start()
     # A day-old or missing rate is fetched now, not on the first window's ask.
     threading.Thread(

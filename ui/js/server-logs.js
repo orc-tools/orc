@@ -2,7 +2,7 @@
 // project, and the picked one's output on the right, following new lines as
 // they arrive. A server's logs come from /api/servers; the text from
 // /api/servers/log, which takes only the source's id.
-import { $, announce, esc, showMainView, toast } from './core.js';
+import { $, announce, copyWithToast, esc, showMainView } from './core.js';
 import { revealInFinder, revealInFileManagerLabel } from './finder.js';
 
 const LIST_POLL_MS = 5000;
@@ -131,8 +131,12 @@ function renderList() {
   // No server has written a log yet: one card in place of the two empty panes and the search.
   const none = loaded && !sources.length;
   $('server-logs-none').hidden = !none;
-  $('server-logs-grid').hidden = none;
-  $('server-logs-search').closest('.servers-search').hidden = none;
+  showPanes(!none);
+}
+
+function showPanes(shown) {
+  $('server-logs-grid').hidden = !shown;
+  $('server-logs-search').closest('.servers-search').hidden = !shown;
 }
 
 function paneHead() {
@@ -276,7 +280,10 @@ async function refreshList() {
     $('server-logs-error').textContent = '';
   } catch (error) {
     if (listRequest === request && error.name !== 'AbortError') {
-      $('server-logs-error').textContent = 'Could not refresh the servers. The list is from the last update.';
+      $('server-logs-error').textContent = loaded ? 'Could not refresh the servers. The list is from the last update.'
+        : 'Could not load the servers. Orc keeps trying.';
+      // Two empty panes and a search would read as servers with nothing to say.
+      if (!loaded) showPanes(false);
     }
   } finally {
     if (listRequest === request) {
@@ -338,11 +345,7 @@ function build(view) {
     else if (!following && bottom) setFollowing(true);
   }, { passive: true });
   $('server-logs-copy').addEventListener('click', () => {
-    const text = $('server-logs-text').textContent;
-    // WebKit only allows a clipboard write that starts inside the click itself.
-    navigator.clipboard.writeText(text).then(
-      () => toast('Copied the log', { tone: 'success', description: `${lineCount.toLocaleString()} lines` }),
-      () => toast('Copy failed', { tone: 'error' }));
+    copyWithToast($('server-logs-text').textContent, 'Copied the log', `${lineCount.toLocaleString()} lines`);
   });
   $('server-logs-reveal').addEventListener('click', event => {
     const path = event.currentTarget.dataset.path;

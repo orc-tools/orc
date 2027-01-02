@@ -280,17 +280,8 @@ def catalog_lines(found):
 
 
 def _reply_object(text):
-    text = text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-z]*\s*|\s*```$", "", text)
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
-        raise ApiError(502, "Draft did not answer with a request. Try other words.")
-    try:
-        value = json.loads(text[start:end + 1])
-    except ValueError:
-        raise ApiError(502, "Draft did not answer with a request. Try other words.") from None
-    if not isinstance(value, dict):
+    value = quick_claude.object_in(text)
+    if value is None:
         raise ApiError(502, "Draft did not answer with a request. Try other words.")
     return value
 

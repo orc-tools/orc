@@ -6,6 +6,10 @@ iCloud calendar, or any other calendar that publishes one. Orc reads them and
 never changes them, so events are created, edited and answered in the calendar
 they belong to.
 
+It opens on **Day**: the day in order, with how long each gap is, the next
+meeting and its flashcard, and the run that has waited longest for you. A
+small picture of the week sits beside it. Week and Month show the grids.
+
 ## Automute during meetings
 
 While a meeting is on, Orc makes no sound, and the orc in the top left of the

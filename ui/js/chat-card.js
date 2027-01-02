@@ -64,6 +64,26 @@ export function slide(fold, open) {
   }, { once: true });
 }
 
+// A card that folds to its heading in place: the arrow, and what pressing it or
+// the heading does. The caller puts slideAttrs(open) on its .chat-pr-slide.
+export const cardOpen = storageKey => !cardPreference(storageKey).minimized;
+const foldLabel = open => (open ? 'Minimize this card' : 'Show this card');
+export const foldButtonHtml = (open, attrs = '') => `<button type="button" class="chat-card-toggle chat-card-fold" aria-expanded="${open}" aria-label="${foldLabel(open)}"${attrs}>${CARD_CHEVRON}</button>`;
+
+export function wireCardFold(card, storageKey) {
+  const toggle = card?.querySelector('.chat-card-fold');
+  if (!toggle) return;
+  toggle.onclick = () => {
+    flipCardPreference(storageKey, 'minimized');
+    const open = cardOpen(storageKey);
+    card.classList.toggle('is-minimized', !open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', foldLabel(open));
+    slide(card.querySelector('.chat-pr-slide'), open);
+  };
+  wireCardHead(toggle.parentElement, toggle);
+}
+
 // What differs between an open card's header and its folded row, so the copy's
 // header can ease from one to the other instead of keeping its open size and
 // jumping when the real card returns.

@@ -172,16 +172,19 @@ orc-chip[hidden] { display: none; }
    the space left by the header buttons before the spacer takes the rest. */
 .link-switch, #link-menu { flex: 1 1 60px; min-width: 0; }
 .link-switch { max-width: 7.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 5px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
-  color: var(--heading); font: inherit; font-size: 11px; line-height: 1.4; cursor: var(--orc-cursor-pointer, pointer); }
-.link-switch:hover { border-color: var(--accent); }
-.link-switch.is-peer { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
-.link-switch.is-asleep { border-style: dashed; color: var(--muted-strong); }
-.link-switch.is-switching { cursor: progress; border-color: var(--accent); }
+  padding: 5px 8px; font: inherit; font-size: 11px; cursor: var(--orc-cursor-pointer, pointer); }
+/* With three or more laptops the same badge is the menu trigger. */
+.link-switch, #link-menu::part(trigger) {
+  position: relative; isolation: isolate; line-height: 1.4; color: var(--heading);
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
+}
+.link-switch:hover, #link-menu::part(trigger):hover, #link-menu[open]::part(trigger) { border-color: var(--accent); }
+.link-switch.is-peer, #link-menu.is-peer::part(trigger) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.link-switch.is-asleep, #link-menu.is-asleep::part(trigger) { border-style: dashed; color: var(--muted-strong); }
+.link-switch.is-switching, #link-menu.is-switching::part(trigger) { cursor: progress; border-color: var(--accent); }
 /* While it switches, an accent wash behind the name fades in and out. The
    wash is its own layer, under the text, so only its opacity moves: an
    animated background would repaint the pill on every frame. */
-.link-switch, #link-menu::part(trigger) { position: relative; isolation: isolate; }
 .link-switch.is-switching::after, #link-menu.is-switching::part(trigger)::after {
   content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
   background: color-mix(in srgb, var(--accent) 18%, var(--panel)); opacity: 0;
@@ -191,22 +194,14 @@ orc-chip[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .link-switch.is-switching::after, #link-menu.is-switching::part(trigger)::after { animation: none; opacity: 1; }
 }
-.link-switch[hidden] { display: none; }
-/* The same badge once there are three or more laptops: <orc-menu> owns the
-   trigger button, restyled here into the .link-switch pill. */
 #link-menu { max-width: 8.5rem; position: relative; --orc-menu-min-width: 240px; --orc-menu-max-width: 26rem; }
-#link-menu[hidden] { display: none; }
+.link-switch[hidden], #link-menu[hidden] { display: none; }
 #link-menu::part(menu) { grid-template-columns: minmax(0, 1fr); }
 #link-menu-items { min-width: 0; }
 #link-menu::part(trigger) {
   max-width: 100%; min-block-size: 30px; block-size: auto; padding: 1px 7px 1px 8px; gap: 3px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
-  color: var(--heading); font-size: 13px; line-height: 1.4;
+  font-size: 13px;
 }
-#link-menu::part(trigger):hover, #link-menu[open]::part(trigger) { border-color: var(--accent); }
-#link-menu.is-peer::part(trigger) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
-#link-menu.is-asleep::part(trigger) { border-style: dashed; color: var(--muted-strong); }
-#link-menu.is-switching::part(trigger) { cursor: progress; border-color: var(--accent); }
 /* Its own padding, so the ellipsis clip clears the descenders. */
 #link-menu-shown { padding-block: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#link-menu, #nc-laptop, .run-on-menu) button {
@@ -255,7 +250,6 @@ orc-chip[hidden] { display: none; }
   position: relative; z-index: 2; background: color-mix(in srgb, var(--accent) 16%, var(--panel));
   outline: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); outline-offset: -1px;
 }
-#link-menu .link-menu-row.is-hidden .link-menu-name { color: var(--muted-strong); }
 /* A computer that is asleep: named, greyed out, and not to be opened. */
 #link-menu .link-menu-row.is-asleep > button[role="menuitemradio"] > * { color: var(--muted-strong); opacity: .7; }
 #link-menu .link-menu-row > button[aria-disabled="true"] { cursor: default; }
@@ -818,8 +812,11 @@ orc-chip[hidden] { display: none; }
 /* the state never drops, so when it alone overruns a very narrow row it shortens */
 .sub-tags > .state-tag.tag-squeezed { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sub-tags > .tag-dropped { display: none; }
-.run-end { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 18px; }
-.sub:has(.pr-tag) .run-end { height: 24px; }
+/* as tall as the tags, so the age stays level with them; tags that wrap on a
+   phone have a 44px first line at most */
+.run-end { flex: none; display: inline-flex; align-items: center; align-self: stretch; gap: 6px; max-height: 44px; }
+/* the PR chip's height, kept when the chip has no room and drops */
+.sub:has(.pr-tag) .sub-tags { min-height: 24px; }
 .run-age { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .harness-mark { display: inline-flex; flex: none; }
 .harness-mark svg { width: 14px; height: 14px; }
@@ -867,7 +864,7 @@ orc-chip[hidden] { display: none; }
   color: var(--heading); font: inherit; font-size: 13px; text-align: left; cursor: var(--orc-cursor-pointer, pointer); position: relative;
   box-sizing: border-box; text-decoration: none;
 }
-:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):hover, :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):focus-visible { background: var(--chip); }
+:is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):is(:hover, :focus-visible) { background: var(--chip); }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) :is(button, a[role="menuitem"])[aria-disabled="true"] { color: var(--muted-strong); cursor: default; }
 :is(#run-menu, .orc-menu) button.is-danger:not([aria-disabled="true"]) { color: var(--red-text); }
@@ -886,33 +883,6 @@ orc-chip[hidden] { display: none; }
 #asset-rename-ext[hidden] { display: none; }
 .run-menu-sub { color: var(--muted-strong); font-size: 11px; }
 :is(#run-menu, #chat-link-menu, #image-menu, #cmdk-menu, .orc-menu) [role="separator"] { height: 1px; margin: 4px 6px; background: var(--border); }
-#project-order-dialog { --orc-dialog-max-width: 480px; }
-#project-order-status:empty { display: none; }
-#project-order-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
-.project-order-row {
-  display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; cursor: grab;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-.project-order-row:last-child { border-bottom: 0; }
-.project-order-row.dragging { opacity: .45; }
-.project-order-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
-.project-order-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
-.project-order-grip { flex: none; display: flex; color: var(--muted-strong); }
-.project-order-grip svg { width: 14px; height: 14px; }
-.project-order-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.project-order-name strong { color: var(--heading); font-weight: 600; }
-.project-order-path { color: var(--muted-strong); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-order-empty { color: var(--muted-strong); font-size: 12px; padding: 8px 0; }
-.project-order-moves { flex: none; display: flex; gap: 2px; }
-.project-order-moves button {
-  display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
-  border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted-strong); cursor: var(--orc-cursor-pointer, pointer);
-}
-.project-order-moves button svg { width: 14px; height: 14px; }
-.project-order-moves button:hover:not(:disabled) { border-color: var(--border); color: var(--heading); }
-.project-order-moves button:disabled { opacity: .35; cursor: default; }
-.project-order-moves button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-@media (pointer: coarse) { .project-order-moves button { width: 44px; height: 44px; } }
 .session-status { display: inline-flex; align-items: center; gap: 5px; }
 .session-status.running .dot { background: var(--state-working, var(--accent)); }
 .sub-tags:has(.state-reviewing) .session-status.running .dot { background: var(--purple); }
@@ -954,7 +924,7 @@ a.merged-tag, a.pushed-tag, a.live-tag, a.state-tag { text-decoration: none; }
 a.merged-tag:hover { text-decoration: underline; }
 a.merged-tag:focus-visible, a.pushed-tag:focus-visible, a.live-tag:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
 a.state-tag[data-task-wait]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
-#title .pushed-tag, #title .live-tag, #title .merged-tag { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 8px; border-radius: 999px; }
+#title .pushed-tag, #title .live-tag, #title .merged-tag { display: inline-block; vertical-align: middle; padding: 2px 8px; border-radius: 999px; }
 #title .pushed-tag { color: color-mix(in srgb, var(--blue-text) 80%, var(--heading)); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 #title .live-tag { background: color-mix(in srgb, var(--green) 15%, transparent); }
 #title .merged-tag { background: color-mix(in srgb, var(--purple) 16%, transparent); }
@@ -971,7 +941,7 @@ a.state-tag[data-task-wait]:focus-visible { outline: 2px solid var(--focus); out
 .settings-version[hidden] { display: none; }
 .settings-version[href] { position: relative; }
 .settings-version[href]::after { content: ''; position: absolute; inset: -4px; }
-#title .settings-version { margin-left: 10px; vertical-align: middle; }
+#title .settings-version { vertical-align: middle; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -1039,7 +1009,12 @@ a.state-tag[data-task-wait]:focus-visible { outline: 2px solid var(--focus); out
     /* Keep the menu's grid column in place on a touch laptop. */
     #list .run:is([data-settle-swipe], [data-settle-return]) { grid-template-columns: minmax(0, 1fr) 38px; }
   }
-  #list .run[data-settle-action="settle"]:not([data-owner]) { touch-action: pan-y pinch-zoom; }
+  #list .run:is([data-settle-action="settle"], [data-archive-key]) { touch-action: pan-y pinch-zoom; }
+  #list .run-thread .settle-swipe-cue { flex-direction: column; height: auto; }
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  /* Thread rows have no menu column to make space for the cue. */
+  #list .run-thread:is([data-settle-swipe], [data-settle-return]) { padding-right: 72px; }
 }
 /* Match the batch heading: show the menu on hover or keyboard focus, without
    adding a line or moving the title on a normal card. */

@@ -19,3 +19,14 @@
 #list .run-thread .name { padding-left: 0; }
 #list .run-thread .name::before, #list .run-thread .name::after { content: none; }
 .thread-out { flex: none; margin: 0 1px; }
+.thread-unavailable {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  box-sizing: border-box; min-height: 100%; padding: 20px; color: var(--muted-strong);
+  font-size: 15px; line-height: 1.5; text-align: center; overflow-wrap: anywhere;
+}
+.thread-unavailable a {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px;
+  color: var(--accent-text); font-weight: 500; text-decoration: none;
+}
+.thread-unavailable a:hover { text-decoration: underline; }
+.thread-unavailable a:focus-visible { outline: var(--orc-focus-ring); outline-offset: 2px; }

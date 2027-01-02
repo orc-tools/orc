@@ -115,7 +115,7 @@ export const qaChatChoice = ui => claudeModelChoice(ui?.qaChat, QA_CHAT_DEFAULT)
 // What Review in Orc starts on, saved as `ui.prReview`. The Pull requests
 // plugin's backend reads the same setting (REVIEW_DEFAULT in its backend.py). A
 // model only means something on its own agent, so the two are read together.
-export const PR_REVIEW_DEFAULT = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' };
+export const PR_REVIEW_DEFAULT = { agent: 'claude', model: 'claude-opus-5-6', effort: 'high' };
 export function prReviewChoice(ui) {
   const saved = ui?.prReview;
   const named = value => typeof value === 'string' && value.trim() !== '';

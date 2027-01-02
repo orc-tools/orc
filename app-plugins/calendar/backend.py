@@ -103,7 +103,27 @@ class Service:
 
     def sync(self, client, state, _base_dir):
         def read_local():
-            saved = self.source._saved()
+            # The settings reader tolerates a broken index by returning no
+            # names. Sync must never interpret that fallback as removed feeds.
+            try:
+                index = json.loads((self.config / keychain_secrets.INDEX_FILE).read_bytes())
+            except FileNotFoundError:
+                if (state.get("base") or {}).get("slots"):
+                    raise
+                saved = self.source._saved()
+            else:
+                entries = index.get("secrets") if isinstance(index, dict) else None
+                if not isinstance(entries, list) or not all(
+                        isinstance(e, dict) and isinstance(e.get("name"), str) for e in entries):
+                    raise ValueError("Cannot read the calendar secrets index.")
+                indexed = {calendar_source.slot_of(e["name"]) for e in entries} - {None}
+                saved = []
+                for slot in indexed | {1}:
+                    url = self.source._read_secret(calendar_source.slot_name(slot))
+                    if url:
+                        saved.append((slot, url))
+                    elif slot in indexed:
+                        raise ValueError("Cannot read an indexed calendar feed.")
             if not saved:
                 return {'slots': {}} if state.get('revision') else None
             return {'slots': {str(slot): url for slot, url in saved}}

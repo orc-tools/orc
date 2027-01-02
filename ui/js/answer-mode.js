@@ -1,6 +1,6 @@
 import { reflectRunChange, refresh, showSendingAnswers } from './panel-navigation.js';
 import { $, announce, esc, holdInert, runs, showToast, touchKeyboard } from './core.js';
-import { CARD_CHEVRON, cardPreference, flipCardPreference, slide, slideAttrs, wireCardHead } from './chat-card.js';
+import { cardOpen, foldButtonHtml, slideAttrs, wireCardFold } from './chat-card.js';
 import { ASSET_ICONS, clipUrl, clockTime } from './assets-state.js';
 import { clipError, clipPlayback, onClipChange, onClipTime, playClips, setClipsPaused, stopClips } from './clip-player.js';
 import { attachmentKind, attachmentLine, attachmentUrl } from './chat-timeline.js';
@@ -109,28 +109,13 @@ function amInlineSet(set) {
 // The card folds to its heading. The fold is kept with the questions it was
 // made on, so a new round opens again.
 const amFoldKey = entry => `orc-answer-card:${entry.key}`;
-const amCardOpen = entry => !cardPreference(amFoldKey(entry)).minimized;
-const amFoldLabel = open => (open ? 'Minimize this card' : 'Show this card');
+const amCardOpen = entry => cardOpen(amFoldKey(entry));
 
 function amInviteHtml(label, title, badge, body, open) {
   return `<div class="am-invite${open ? '' : ' is-minimized'}" role="region" aria-label="${label}">
-    <div class="am-invite-head"><span class="am-invite-dot" aria-hidden="true"></span><strong>${title}</strong>${badge}<button type="button" class="chat-card-toggle chat-card-fold" aria-expanded="${open}" aria-label="${amFoldLabel(open)}">${CARD_CHEVRON}</button></div>
+    <div class="am-invite-head"><span class="am-invite-dot" aria-hidden="true"></span><strong>${title}</strong>${badge}${foldButtonHtml(open)}</div>
     <div class="chat-pr-slide"${slideAttrs(open)}><div class="chat-pr-slide-in">${body}</div></div>
   </div>`;
-}
-
-function amWireFold(host, entry) {
-  const toggle = host.querySelector('.am-invite-head .chat-card-fold');
-  if (!toggle) return;
-  toggle.onclick = () => {
-    flipCardPreference(amFoldKey(entry), 'minimized');
-    const open = amCardOpen(entry);
-    host.querySelector('.am-invite').classList.toggle('is-minimized', !open);
-    toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', amFoldLabel(open));
-    slide(host.querySelector('.chat-pr-slide'), open);
-  };
-  wireCardHead(host.querySelector('.am-invite-head'), toggle);
 }
 
 function amInlineCardHtml(run, set, answers, error, sending, open) {
@@ -283,7 +268,7 @@ function amPaintCard(host, run, entry) {
     : entry.error ? `<div class="am-invite"><p class="am-invite-error" role="alert">${esc(entry.error)}</p></div>` : '';
   if (scroller?._chatFollowEnd) scroller._chatFollowEnd();
   else if (following) scroller.scrollTop = scroller.scrollHeight;
-  amWireFold(host, entry);
+  wireCardFold(host.querySelector('.am-invite'), amFoldKey(entry));
   const start = host.querySelector('[data-answer-mode-start]');
   if (start) start.onclick = () => openAnswerMode(run.id, start, null, { other: inline });
   if (entry.set) fillPrAbout(host, run.id, entry.set.review?.pr);

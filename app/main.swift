@@ -1620,7 +1620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
         fileMenuItem.submenu = fileMenu
-        fileMenu.addItem(withTitle: "New Conversation", action: #selector(AppDelegate.openNewConversation(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "New Run", action: #selector(AppDelegate.openNewConversation(_:)), keyEquivalent: "n")
         let newWindow = fileMenu.addItem(withTitle: "New Window", action: #selector(AppDelegate.newWindow(_:)), keyEquivalent: "n")
         newWindow.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Switch Project…", action: #selector(AppDelegate.switchProject(_:)), keyEquivalent: "p")
@@ -1684,7 +1684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems = [
             "settings": appMenu.item(withTitle: "Settings…"),
             "projectSettings": appMenu.item(withTitle: "Project Settings…"),
-            "newConversation": fileMenu.item(withTitle: "New Conversation"),
+            "newConversation": fileMenu.item(withTitle: "New Run"),
             "newWindow": newWindow,
             "nextWindow": windowMenu.item(withTitle: "Next Window"),
             "switchProject": fileMenu.item(withTitle: "Switch Project…"),

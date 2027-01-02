@@ -10,7 +10,7 @@ import { loadFile } from './artifact-content.js';
 import { requestControlSection } from './control.js';
 import { byPeople, prChipContent, resolvePrUrls } from './pr-badge.js';
 import { harnessMark, LINEAR_MARK_SVG, SLACK_MARK_SVG } from './agent-marks.js';
-import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runLinkBadges, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor, showMainView } from './core.js';
+import { $, CHAT_KEY, CLARIFICATION_PAGE, LABELS, PLANNING_PAGE, calendarAvailable, deliveryTagHtml, serversTaskTagHtml, DECISION_FILES, GEAR_ICON, SOURCE_LABELS, announce, artifactPageUnloading, canonicalPhase, captureFocus, currentArtifactLoad, doneSettled, esc, fileUrl, flashcardMeeting, flashcardWhen, hasOwnedLivePane, hideTabHoverIndicator, isFinalReady, isMergedToParent, isPlanBuiltInRun, isPlanningRun, isPresentReady, isQuestionRun, isShipReady, isSidebarDone, mediaSignature, moveTabHoverIndicator, moveTabIndicator, prPushPending, prRepliesPending, pullRequestKey, renderedArtifactKey, requestedArtifactKey, restoreFocus, restoreTabIndicator, reviewParent, runById, runTimesHtml, runs, setCurrentArtifactLoad, setRenderedArtifactKey, setRequestedArtifactKey, versionLabel, CONTROL_KEY, PR_BODY_RE, linkedMarkdownTab, tabsFor, showMainView } from './core.js';
 import { followOpenRun, groupedPlanBuild, isSettledByHand, renderList, settleWithScene, syncSettledRuns } from './filters.js';
 import { showToast } from './toast.js';
 import { batchNextLink } from './sidebar-batches.js';
@@ -26,8 +26,10 @@ import { isPlanRevealPending, isPlanTabHidden, isPlanningComplete, isProjectRedi
 import { chatMounted, parkQuestionCards, sessionTakesChat, updateChatRun } from './chat.js';
 import { FACTORY_KEY, factoryMounted, unmountFactory, updateFactoryRun } from './secondary-screens.js';
 import { appChipsHtml } from './app-chips.js';
+import { runLinkBadges } from './run-link-chips.js';
 import { MCP_KEY, mcpTabAvailable } from './mcp-state.js';
 import { isMainTab, mainTabsFor, unmountMainTab, updateMainTab, watchMainTabs } from './plugin-main-tabs.js';
+import { ampThreadNotice, ampThreadUrl } from './plugin-threads.js';
 import { PR_COMMENTS_TAB, REVIEW_KEY, loadPrReview, prDraftFile, reviewTabAvailable } from './pr-review-state.js';
 import { planPageShows } from './plan-page-state.js';
 import { docPlace, pullRequestQa, QA_KEY, qaTabAvailable, qaBrowserEnabled, runDocs } from './qa-launch.js';
@@ -193,6 +195,9 @@ function lifecycleTabs(meta, tabs, chat) {
 // DOM the tooltip and Branch counts decorate, or polls replace focused links.
 let lastTitleHtml, lastLinksHtml;
 const runTitleRoom = typeof ResizeObserver === 'function' ? new ResizeObserver(fitRunTitle) : null;
+// A theme's title font can arrive late and push the chips below the title
+// without resizing anything observed.
+globalThis.document?.fonts?.addEventListener?.('loadingdone', fitRunTitle);
 function fitRunTitle() {
   const tools = $('links').querySelector('.run-tools');
   const shell = $('head').parentElement;
@@ -212,6 +217,10 @@ function fitRunTitle() {
     if (shell.style.getPropertyValue(name) !== value) shell.style.setProperty(name, value);
   }
   if (text) text.title = cut ? text.textContent : '';
+  // The room just set can push the chips below the title, so this reads the
+  // new layout. Chips beside the title start well above its foot.
+  $('links').toggleAttribute('data-below',
+    !!text && $('links').getBoundingClientRect().top > text.getBoundingClientRect().bottom - 8);
 }
 // A rename shows at once, before the next poll repaints the header.
 export function setRunTitleText(title) {
@@ -227,7 +236,7 @@ export function setRunTitleText(title) {
 function watchRunTitleRoom() {
   if (!runTitleRoom) return fitRunTitle();
   runTitleRoom.disconnect();
-  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links').querySelector('.run-tools'), $('tabbar'), $('tabs')]) {
+  for (const node of [$('title'), $('title').querySelector('.run-title-text'), $('links'), $('links').querySelector('.run-tools'), $('tabbar'), $('tabs')]) {
     if (node) runTitleRoom.observe(node);
   }
 }
@@ -387,14 +396,14 @@ function wirePendingAnswer(id, host) {
       releaseSentQuestions(id, sent);
       controls.forEach(c => { c.disabled = false; });
       restoreReply(typedReply);
-      return announce('answer failed — could not reach orc-ui');
+      return showToast('Your answer was not sent: Orc is not answering. Try again in a moment.');
     }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       releaseSentQuestions(id, sent);
       controls.forEach(c => { c.disabled = false; });
       restoreReply(typedReply);
-      return announce(body.error || 'answer failed');
+      return showToast(body.error || 'Your answer was not sent. Try again.');
     }
     settleSentQuestions(id, sent);
     announce('answer sent to the terminal');
@@ -423,9 +432,16 @@ setInterval(() => {
   paintRunTimes(runById(id));
 }, 30000);
 
-// The run openRun is fetching a fresh list for, so a repaint of the empty slot
-// keeps saying it is loading.
-let loadingRunId = null;
+// What the main area says until a run or a page fills it. A theme that arrives draws it again.
+const NO_RUN = { kind: 'no-run', message: 'Select a run', hasDiff: false, runId: null };
+let mainPlaceholder = NO_RUN;
+/** Asks for a run, or names what is `loading`. A wait that is `late` shows only once it is long enough to notice. */
+export function setMainPlaceholder(wait = {}) {
+  mainPlaceholder = { ...NO_RUN, ...wait };
+  $('empty').classList.toggle('late-wait', Boolean(wait.late));
+  if (wait.ampThread) $('empty').replaceChildren(ampThreadNotice(wait.ampThread));
+  else renderEmptyStateSlot($('empty'), mainPlaceholder);
+}
 export function openRun(id, file, opts) {
   let run = typeof runById === 'function' ? runById(id) : runs.find(r => r.id === id);
   // A plan paired with its build shows as the build: its links, and a plan
@@ -439,29 +455,24 @@ export function openRun(id, file, opts) {
   if (file?.startsWith(`${CHAT_KEY}?`)) file = CHAT_KEY;
   const bare = !file;
   if (!run) {
+    // Plugin routes get first refusal. Old links still work when signed out
+    // or when the plugin no longer registers its conversation view.
+    if (id === 'amp-thread' && ampThreadUrl(file)) {
+      showMainView('empty');
+      setMainPlaceholder({ ampThread: file });
+      return;
+    }
     // orc:// links can target a run started while the window was
     // hidden (polling pauses on document.hidden) — fetch a fresh list once
     // before giving up instead of silently doing nothing
     if (!opts || !opts.retried) {
       const requestedHash = location.hash;
-      loadingRunId = id;
       // Another screen may have cleared the pane. A run on screen stays until this one arrives.
       if ($('content').hidden) showMainView('empty');
-      if (typeof renderEmptyStateSlot === 'function') {
-        renderEmptyStateSlot($('empty'), { kind: 'no-run', message: 'Loading run…', loading: true, hasDiff: false, runId: id });
-      } else {
-        $('empty').textContent = 'Loading run…';
-      }
+      setMainPlaceholder({ message: 'Loading run…', loading: true, runId: id });
       refresh({ force: true, openingHash: requestedHash }).then(() => {
         if (location.hash === requestedHash) openRun(id, file, { ...opts, retried: true });
-      }).catch(() => {}).finally(() => {
-        loadingRunId = null;
-        if (typeof renderEmptyStateSlot === 'function') {
-          renderEmptyStateSlot($('empty'), { kind: 'no-run', message: 'Select a run', hasDiff: false, runId: null });
-        } else {
-          $('empty').textContent = 'Select a run';
-        }
-      });
+      }).catch(() => {}).finally(() => setMainPlaceholder());
     } else {
       showToast('Couldn’t find this run on this computer. Check the link and try again.');
     }
@@ -1020,11 +1031,7 @@ function syncMountedThemeSlots() {
   if ($('tabs') && !$('tabs').hidden && lastRenderedRunTabs) {
     paintRunTabButtons(lastRenderedRunTabs.id, lastRenderedRunTabs.tabs, lastRenderedRunTabs.current);
   }
-  if ($('empty') && !$('empty').hidden && typeof renderEmptyStateSlot === 'function') {
-    renderEmptyStateSlot($('empty'), loadingRunId
-      ? { kind: 'no-run', message: 'Loading run…', loading: true, hasDiff: false, runId: loadingRunId }
-      : { kind: 'no-run', message: 'Select a run', hasDiff: false, runId: null });
-  }
+  if ($('empty') && !$('empty').hidden) setMainPlaceholder(mainPlaceholder);
   if ($('content') && !$('content').hidden && lastEmptySlotData && typeof renderEmptyStateSlot === 'function') {
     const emptyNode = $('content').querySelector?.('#empty');
     if (emptyNode) renderEmptyStateSlot(emptyNode, lastEmptySlotData);

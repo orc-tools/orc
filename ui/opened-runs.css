@@ -18,23 +18,23 @@
 .opened-row[data-tone="working"] { --tone: var(--accent-text); --mark: var(--accent); }
 .opened-row[data-open]:is([data-tone="ready"], [data-tone="ask"]) { --under: color-mix(in srgb, var(--mark) 5%, var(--panel)); background: var(--under); }
 .opened-line {
-  position: relative; display: grid; grid-template-columns: 38px minmax(0, 1fr) 150px 106px minmax(84px, auto) 14px;
-  align-items: center; gap: 0 12px; min-height: 58px; padding: 0 14px;
+  position: relative; display: flex;
+  align-items: center; gap: 12px; min-height: 40px; padding: 0 14px;
 }
 .opened-line > * { min-width: 0; }
 /* The orb says where a run stands before its words do. Its rings turn while the
    run works, stop when it needs you or waits, and close into one when it is ready.
    Each keeps 24 to 72 degrees off the page as it turns: a ring seen edge-on
    breaks into dashes. */
-.opened-orb { position: relative; display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; color: var(--tone); }
-.opened-orb::before, .opened-orb > i { position: absolute; inset: 0; box-sizing: border-box; border: 1.5px solid var(--mark); border-radius: 50%; }
+.opened-orb { position: relative; display: grid; place-items: center; flex: none; width: 26px; height: 26px; margin: 6px; border-radius: 50%; color: var(--tone); }
+.opened-orb::before, .opened-orb > i { position: absolute; inset: 0; box-sizing: border-box; border: 1px solid var(--mark); border-radius: 50%; }
 .opened-orb::before { content: ""; opacity: .3; }
 .opened-orb > i { transform: rotateZ(var(--lean)) rotateX(48deg) rotateZ(40deg) rotateX(24deg); }
 [data-tone="ready"] .opened-orb, .opened-finished .opened-orb { background: color-mix(in srgb, var(--mark) 12%, transparent); }
 [data-tone="ready"] .opened-orb > i { transform: none; }
 .opened-number {
-  position: relative; width: 22px; border-radius: 50%; background: radial-gradient(closest-side, var(--under) 60%, transparent);
-  font-size: 13px; font-weight: 600; line-height: 22px; text-align: center; font-variant-numeric: tabular-nums;
+  position: relative; width: 18px; border-radius: 50%; background: radial-gradient(closest-side, var(--under) 60%, transparent);
+  font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
 }
 [data-tone="ready"] .opened-number { background: none; }
 @media (prefers-reduced-motion: no-preference) {
@@ -47,25 +47,30 @@
 }
 @keyframes opened-orb-call { from { opacity: .8; } 70%, to { opacity: 0; transform: scale(1.4); } }
 .opened-fold {
-  overflow: hidden; padding: 0; border: 0; background: none; color: var(--heading); font: inherit; font-size: 15px; font-weight: 500; line-height: 1.4;
+  flex: 1 1 auto; overflow: hidden; padding: 0; border: 0; background: none; color: var(--heading); font: inherit; font-size: 15px; font-weight: 500; line-height: 1.4;
   text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: var(--orc-cursor-pointer, pointer);
 }
 [data-open] .opened-fold { font-weight: 600; }
+.opened-meta { display: contents; }
+.opened-meta > :empty { display: none; }
+.opened-computer {
+  flex: none; max-width: 140px;
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted-strong); font-size: 12px; font-weight: 400;
+}
 /* The whole line folds. The row's own action stays above it. */
 .opened-fold::after { content: ""; position: absolute; inset: 0; }
 .opened-runs .opened-fold:focus-visible { outline: none; }
 .opened-fold:focus-visible::after { outline: var(--orc-focus-ring); outline-offset: -3px; border-radius: 8px; }
 .opened-line:has(.opened-fold:hover) :is(.opened-fold, .opened-chevron) { color: var(--accent-text); }
-.opened-project { display: flex; align-items: center; gap: 7px; color: var(--muted-strong); font-size: 12px; white-space: nowrap; }
+.opened-project { min-width: 16px; max-width: 180px; display: flex; align-items: center; gap: 7px; color: var(--muted-strong); font-size: 12px; white-space: nowrap; }
 .opened-project > .project-icon { flex: none; width: 16px; height: 16px; }
 :is(.opened-project, .opened-status) > span[title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.opened-status { display: flex; color: var(--tone); font-size: 12px; font-weight: 600; white-space: nowrap; }
-/* A run that waits has nothing to press, so its words take that room. */
-[data-tone="waiting"] .opened-status { grid-column: span 2; font-weight: 400; }
-[data-tone="waiting"] .opened-do { display: none; }
-.opened-do { position: relative; display: flex; justify-content: flex-end; pointer-events: none; }
-.opened-do > :is(a, button) { pointer-events: auto; }
-.opened-age { color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
+.opened-status { display: flex; flex: none; max-width: 210px; color: var(--tone); font-size: 12px; font-weight: 600; white-space: nowrap; }
+[data-tone="waiting"] .opened-status, [data-tone="pending"] .opened-status { font-weight: 400; }
+.opened-do { position: relative; display: flex; flex: none; }
+.opened-do:empty { display: none; }
+.opened-age { flex: none; min-width: 28px; text-align: right; color: var(--muted-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
 .opened-chevron { flex: none; color: var(--muted-strong); pointer-events: none; }
 [data-open] .opened-chevron, [aria-expanded="true"] > .opened-chevron { transform: rotate(180deg); }
 .opened-button {
@@ -77,7 +82,7 @@
 .opened-button:disabled { opacity: .6; cursor: default; }
 .opened-button.is-lead { border-color: transparent; background: var(--accent); color: var(--bg); }
 .opened-button.is-lead:hover:not(:disabled) { background: var(--button-hover-strong); }
-.opened-button.is-quiet { padding-inline: 8px; border-color: transparent; background: none; color: var(--muted-strong); font-weight: 500; }
+.opened-button.is-quiet { gap: 4px; padding-inline: 8px; border-color: transparent; background: none; color: var(--muted-strong); font-weight: 500; }
 .opened-button.is-quiet:hover:not(:disabled) { color: var(--heading); }
 .opened-more { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 18px; padding: 0 14px 16px 64px; }
 .opened-more:has(> .opened-pictures[hidden]) { grid-template-columns: minmax(0, 1fr); }
@@ -102,7 +107,7 @@
 .opened-picture img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .opened-pictures figcaption { margin-top: 4px; color: var(--muted-strong); font-size: 11px; }
 .opened-finished > button {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 0 14px; border: 0;
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 0 14px; border: 0;
   background: none; color: var(--muted-strong); font: inherit; font-size: 13px; cursor: var(--orc-cursor-pointer, pointer);
 }
 .opened-finished { --mark: var(--purple); --tone: var(--purple); }
@@ -110,32 +115,55 @@
 .opened-finished > button:hover { color: var(--heading); }
 .opened-runs .opened-finished > button:focus-visible { outline-offset: -3px; border-radius: 8px; }
 .opened-runs .opened-finished ul { padding: 0 14px 10px 64px; list-style: none; }
-.opened-finished li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; font-size: 13px; }
-.opened-finished li a { min-width: 0; overflow: hidden; color: var(--text); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.opened-finished li { display: flex; align-items: center; gap: 14px; padding: 4px 0; font-size: 13px; }
+.opened-finished li a { display: flex; flex: 1; align-items: center; gap: 2px 14px; min-width: 0; color: var(--text); text-decoration: none; }
+.opened-finished li a > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opened-finished li a:hover { color: var(--accent-text); }
-.opened-finished li span { flex: none; color: var(--muted-strong); font-size: 12px; }
+.opened-finished .opened-project { display: block; overflow: hidden; text-overflow: ellipsis; }
+.opened-amp > span { color: var(--muted-strong); font-size: 12px; }
+.opened-finished li.opened-amp {
+  display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; align-items: center; gap: 2px 12px;
+}
+.opened-amp > div { min-width: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.opened-amp > div span { display: block; color: var(--muted-strong); font-size: 12px; font-weight: 400; }
 
+@media (pointer: fine), (pointer: none) {
+  .opened-row:not([data-open]) .opened-do .opened-button { min-height: 28px; padding: 3px 11px; }
+}
+@container opened-runs (width > 560px) {
+  /* A sleeping computer says so above its name, so the name keeps its width. */
+  .opened-seen { display: block; font-size: 10px; line-height: 13px; }
+  /* The turning orb stands in for Building. Keep the word for screen readers. */
+  .opened-status[data-building] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 @container opened-runs (max-width: 720px) {
-  .opened-line { grid-template-columns: 38px auto minmax(0, 1fr) auto 14px; gap: 2px 12px; padding-block: 11px; }
-  .opened-line > .opened-orb { grid-area: 1 / 1 / 3 / 2; }
-  .opened-fold { grid-area: 1 / 2 / 2 / 4; }
-  .opened-status, [data-tone="waiting"] .opened-status { grid-area: 2 / 2 / 3 / 3; }
-  .opened-project { grid-area: 2 / 3 / 3 / 4; }
-  .opened-do { grid-area: 1 / 4 / 3 / 5; }
-  .opened-chevron { grid-area: 1 / 5 / 3 / 6; }
   .opened-more { grid-template-columns: minmax(0, 1fr); gap: 14px; }
 }
-@container opened-runs (max-width: 480px) {
+@container opened-runs (max-width: 560px) {
+  .opened-line { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 14px; gap: 3px 10px; padding-block: 8px; }
+  .opened-line > .opened-orb { grid-area: 1 / 1 / 3 / 2; }
+  .opened-fold { grid-area: 1 / 2 / 2 / 4; white-space: normal; overflow-wrap: anywhere; }
+  .opened-line:has(.opened-do:not(:empty)) .opened-fold { grid-column-end: 3; }
+  .opened-do { grid-area: 1 / 3 / 2 / 4; }
+  .opened-line > .opened-chevron { grid-area: 1 / 4 / 2 / 5; }
+  .opened-meta { display: flex; align-items: center; min-width: 0; grid-area: 2 / 2 / 3 / 5; gap: 10px; }
+  /* The project takes what is left, and a long status gives way before the computer name. */
+  .opened-status { order: -2; flex: 0 1 auto; min-width: 0; max-width: none; }
+  .opened-computer { max-width: 60%; }
+  .opened-meta .opened-project { order: -1; flex: 1 1 0; max-width: max-content; }
+  .opened-age { margin-left: auto; }
+  .opened-runs .opened-finished ul { padding-left: 14px; }
+  .opened-finished li a { flex-direction: column; align-items: stretch; }
+  .opened-finished li a > span:first-child { flex: none; }
+  .opened-finished li.opened-amp { grid-template-columns: minmax(0, 1fr) auto; padding-block: 8px; }
+  .opened-amp > a { grid-area: 1 / 2 / 3 / 3; }
   .opened-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; }
   .opened-head > :is(svg, .counted-ring, .opened-button) { grid-row: 1 / 3; }
   .opened-counts { grid-column: 2; }
   .opened-head .opened-button { grid-column: 3; }
-  /* The button shares the title's line, so the project keeps its whole name. */
-  .opened-do { grid-row: 1; }
-  .opened-project { grid-column: 3 / 5; }
   .opened-more { padding-left: 14px; }
-  .opened-fold { white-space: normal; }
 }
 @media (pointer: coarse) {
+  .opened-line { padding-block: 4px; }
   .opened-button, .opened-finished > button { min-height: 44px; }
 }

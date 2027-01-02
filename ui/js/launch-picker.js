@@ -190,8 +190,7 @@ export function mountLaunchPicker({ id, choose, selected, copies, includeAll = f
 
   function paint() {
     const option = extra();
-    const computer = selected() || launchLaptops.find(item => item.current)
-      || { id: 'self', name: 'This computer', current: true };
+    const computer = selected();
     const matches = copies();
     const current = launchLaptops.find(item => item.current) || matches.find(copy => copy.computer.current)?.computer;
     const missing = includeAll && matches.length && !matches[0].noProject;
